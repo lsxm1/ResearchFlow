@@ -253,6 +253,7 @@ def execute(task_id: str):
         validation = None
         mode = 'evidence_only'
         loop_trace = None
+        run = None
         evidence = []
         if enabled:
             # 有模型就走决策循环：路径由模型决定，而不是由这里的 if 决定。
@@ -291,12 +292,22 @@ def execute(task_id: str):
             evidence = run.evidence or evidence
             if run.status == 'completed' and run.answer:
                 mode = 'agent'
-                # 结论统一成 claims 结构，前端不用改
-                refs = run.steps[-1].args.get('refs') or []
+                # 结论统一成 claims 结构，前端不用改。
+                # 引用取裁判裁决后的 refs——不是 steps[-1].args 里的原始 args：
+                # 裁判可能补过或换过引用，轨迹与结论必须是同一份。
+                refs = [str(r).strip().upper() for r in (run.refs or [])]
                 by_ref = {f'P{i}': e for i, e in enumerate(run.evidence, 1)}
-                claims = [{'text': run.answer, 'quote': (by_ref.get(str(r).upper()) or {}).get('text', ''),
-                           'source_id': (by_ref.get(str(r).upper()) or {}).get('id', '')}
-                          for r in (refs or ['P1'])]
+                claims = []
+                for ref in refs:
+                    source = by_ref.get(ref) or {}
+                    claims.append({'text': run.answer, 'quote': source.get('text', ''),
+                                   'source_id': source.get('id', ''), 'verified': not run.unverified})
+                if not claims:
+                    # 没有引用就不挂出处。这里原本写 `refs or ['P1']`，
+                    # 等于给结论硬绑一条可能无关的原文——比错误引用更糟，
+                    # 因为界面上看不出来它是编的。
+                    claims = [{'text': run.answer, 'quote': '', 'source_id': '',
+                               'verified': False}]
             elif run.status == 'no_answer':
                 mode = 'agent_no_answer'
                 warnings.append(run.limitation or '在已检查的材料里未找到。')
@@ -321,6 +332,10 @@ def execute(task_id: str):
             warnings.append('未找到匹配证据，请换用英文关键词或等待文献解析完成。')
         result = {'mode': mode, 'claims': claims,
                   'evidence': evidence, 'warnings': list(dict.fromkeys(warnings))}
+        # 对比产物独立于作答状态：模型可能没形成结论，但逐格取证的表已经取到了。
+        # 只把它塞进自然语言答案里，报告接口就永远 409、前端也画不出对比表。
+        if run is not None and run.comparison:
+            result['comparison'] = run.comparison
         if validation is not None:
             result['validation'] = validation
         if loop_trace is not None:

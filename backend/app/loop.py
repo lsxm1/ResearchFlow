@@ -58,6 +58,22 @@ META_VOCAB = {    'evidence', 'states', 'stated', 'names', 'named', 'mentions', 
 }
 
 
+# 中文断言：规则裁判只能核对"术语是否出现在原文里"，逐词语义比对做不到
+# （证据是英文原文，中文译文本来就不会逐词对应）。所以这里不假装能核，
+# 只负责：① 无出处的结论一律拒；② 英文术语必须能在引用原文里找到；
+# ③ 其余标为未核验，让出口如实显示，而不是当成已核实。
+CJK = re.compile(r'[\u4e00-\u9fff]')
+# 跨语言能核对的东西是"专名"：全大写缩写（BERT/TPU）、混合大写（PaLM）、型号（P100）。
+# 不能把标题里的普通词也算进来——真实跑一次就撞上了：
+# 答案写"论文（Attention Is All You Need）"，You/Need 被当成术语，
+# 而它们不在引用的正文段落里，正确的答案被连拒三次。
+TERM = re.compile(r'\b(?:[A-Z]{2,}[0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9-]*|[A-Z][0-9]{2,})\b')
+
+
+def has_cjk(text: str) -> bool:
+    return bool(CJK.search(text or ''))
+
+
 @dataclass
 class Decision:
     action: str
@@ -90,6 +106,18 @@ class Run:
     # 标记答案来源：agent=模型自主完成，fallback=代码用证据兜底合成。
     # 二者不能混为一谈——前者才代表 Agent 能力，后者只是保底不崩。
     origin: str = 'agent'
+    # 最终答案采用的证据引用，由 critic 裁决后写入。
+    # 不能从 steps[-1].args 读：critic 更正引用时改的是它的副本，
+    # 轨迹里存的是模型原始 args。实测"P1 应改为 P2"只改在裁判内部，
+    # 出口仍按 P1 跳转，用户点开是另一篇论文。
+    refs: list = field(default_factory=list)
+    # compare_papers 的结构化产物（papers/rows/findings）。
+    # 自然语言答案之外，对比表、单元格高亮、报告下载都要它——
+    # 只把结果压成一段文字，等于把已有的逐格取证能力丢在出口上。
+    comparison: dict | None = None
+    # 通过校验但未能逐词核对的结论（中文断言对照英文原文）。出口要如实标注，
+    # 不能把"没核"显示成"已核"。
+    unverified: bool = False
 
 
 def parse_decision(raw: str) -> Decision:
@@ -126,6 +154,10 @@ def parse_decision(raw: str) -> Decision:
     for key in ('answer', 'refs', 'found', 'why'):
         if key in data and key not in args:
             args[key] = data[key]
+    # 模型偶尔把决策字段混进 args（实测："fetch_id" 里塞了 action/reason）。
+    # 保留会原样传给工具，轨迹里出现看不出意义的键；这里清掉，工具只收真实参数。
+    for key in ('action', 'reason', 'thinking'):
+        args.pop(key, None)
     return Decision(action=str(data['action']).strip(),
                     args=args,
                     reason=str(data.get('reason') or data.get('thinking') or '')[:80],
@@ -215,9 +247,11 @@ NUMBER = re.compile(
     r'(?<![\dA-Za-z\-_.])'
     # 科学计数法优先：'1e-4' 是学习率最常见的写法，不单独识别会整个漏掉
     r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?(?:e[-+]?\d+)?)'
-    # 后面必须是真正的分隔（空白/标点/结尾），不能是 '.' 或数字——
+    # 后面必须是真正的分隔（空白/标点/结尾/汉字），不能是 '.' 或数字——
     # 否则 '0.9' 会被切成 '0' 加 '.9'，孤立 0 会让正确答案被判编造。
-    r'(?:\s?(%|k|m|b|billion|million|thousand|万|亿)|(?=\s|$|[-–—,;:)\]）】，。；：、]|=))', re.I)
+    # 汉字必须在允许集合里：中文答案写 "100,000步"、"8块GPU"，
+    # 数字后面直接接字，否则整个数都抽不出来（实测把正确答案判成无证据）。
+    r'(?:\s?(%|k|m|b|billion|million|thousand|万|亿)|(?=\s|$|[-–—,;:)\]）】，。；：、]|[\u4e00-\u9fff]|=))', re.I)
 
 # 下标不是数值：β1、β2、P100 里的数字说的是"哪个"，不是"多少"。
 # 不排除会把 'β1 = 0.9' 拆出孤立的 '1'，让正确答案因"1 不在原文"被判编造（实测）。
@@ -232,6 +266,11 @@ def numbers_in(text: str) -> set[str]:
     注意先剔除 P1/D2 这类引用编号：它们不是事实，参与比对会把正确结论判成幻觉。
     """
     text = re.sub(r'\b[PD]\d{1,2}\b', ' ', text or '')
+    # 千分位先合并成一个数：中文答案常写 "100,000步"（逗号后紧跟汉字），
+    # 而 NUMBER 的右边界只认空白/标点，会把 100,000 拆成 100 和 000。
+    # 实测：正确答案"base 模型 100,000 步"被判成"数值 100 不在原文中"。
+    for _ in range(2):   # 百万级有两次逗号，扫一遍会漏
+        text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
     # 列表序号 '1)' '2.' '(3)' 不是事实数值。不剔掉会把"两项技术"这种正确回答判成编造。
     # 注意 '1.5' 的小数点不能当序号：'.' 后面必须紧跟空白才算。
     text = re.sub(r'(?:(?<=^)|(?<=[\s,;:]))\(?\d{1,2}(?:\)|\.(?=\s))', ' ', text)
@@ -367,6 +406,17 @@ class AgentRun:
         for name, spec in self.tools.items():
             args = ','.join(spec.get('args', {}).keys()) or '无'
             lines.append(f'- {name}: 用于{spec["when"]}；参数: {args}')
+        # 对比类任务必须留下结构化产物。真实跑出来的问题：库里只有 Transformer、
+        # 问"与 BERT 的硬件对比"，模型补库后只答了 BERT 单篇，没调 compare_papers，
+        # 结果表格为空、报告接口 409。这不是工具坏了，是没被要求用。
+        compare_rule = ''
+        if 'compare_papers' in self.tools:
+            compare_rule = (
+                '2d. COMPARISON TASKS: if the question asks to compare two or more papers (比较/对比), '
+                'you MUST call compare_papers at least once with every paper in scope, and answer from '
+                'its rows/cells. The comparison table the user sees is built from that call — a prose-only '
+                'answer leaves it empty. If a paper is missing from the library, fetch it first (5f), '
+                'then call compare_papers with all papers, then answer.\n')
         return (
             'You are a research agent. Choose the next action as JSON only.\n'
             'Output: {"action": "TOOL_NAME or finish", "args": {}, "reason": "short"}\n'
@@ -384,6 +434,7 @@ class AgentRun:
             'that is clearly a diagram, stop calling tables and read the text instead.\n'
             '2c. When more than one paper is in scope, use the "by_document" grouping to answer for each '
             'paper separately, then compare.\n'
+            + compare_rule +
             '3. If evidence supports the answer, call finish with {"answer": "...", "refs": ["P1"]}. '
             'Every number in the answer must appear in the cited evidence.\n'
             '3b. THE ANSWER GOES IN "answer", NOT IN "reason". "reason" is only for why you chose finish. '
@@ -500,7 +551,9 @@ class AgentRun:
         verdict_args = {'answer': answer, 'refs': data.get('refs') or [], 'reason': ''}
         verdict = self.critic(verdict_args)
         if verdict['ok'] and not self._is_negative_answer(answer):
-            self.state.answer = answer
+            # 与正常作答走同一出口：answer 可能被裁判从 reason 抢救过，refs 可能被补/换。
+            self.state.answer = str(verdict_args.get('answer') or answer)
+            self.state.refs = [str(r).strip().upper() for r in (verdict_args.get('refs') or [])]
             self.state.status = 'completed'
             self.state.limitation = '（预算用尽后由模型基于已有证据收尾作答）'
             return self.state
@@ -532,16 +585,40 @@ class AgentRun:
             data = json.loads(text)
             answer = str(data.get('answer') or '').strip()
             if answer:
-                self.state.answer = answer
+                # 兜底也必须过同一个裁判。否则"连续空答 → 代码合成 999 块 GPU"
+                # 会被标成 completed，等于用兜底掩盖幻觉（评价已复现）。
+                check = {'answer': answer, 'refs': data.get('refs') or [], 'reason': ''}
+                verdict = self.critic(check)
+                if not verdict['ok']:
+                    self.state.status = 'no_answer'
+                    self.state.limitation = f'兜底合成未通过证据校验：{verdict["why"]}'
+                    return self.state
+                self.state.answer = str(check.get('answer') or answer)
+                self.state.refs = [str(r).strip().upper() for r in (check.get('refs') or [])]
                 self.state.origin = 'fallback'
                 self.state.status = 'completed'
-                self.state.limitation = '模型多次未给出答案，以下结论由证据直接合成。'
+                self.state.limitation = '模型多次未给出答案，以下结论由证据直接合成（已通过同一套证据校验）。'
                 return self.state
         except Exception:  # noqa: BLE001
             log.debug('兜底合成失败', exc_info=True)
         self.state.status = 'no_answer'
         self.state.limitation = '模型未能给出可用答案；已保留检索到的原文证据供查看。'
         return self.state
+
+    def _merge_sources(self, sources):
+        """把完整证据元数据贴回同 id 的证据条目。
+
+        工具交给模型的是压缩过的证据（只有 text/page），但前端"点原文"和报告里的
+        页码链接需要 title/file_url/table 这些字段。只替换、不追加：追加会改变
+        P1..Pn 的编号，让已经产生的引用全部错位。
+        """
+        if not isinstance(sources, dict):
+            return
+        by_id = {e.get('id'): e for e in self.state.evidence if isinstance(e, dict) and e.get('id')}
+        for source_id, source in sources.items():
+            current = by_id.get(source_id)
+            if isinstance(current, dict) and isinstance(source, dict):
+                current.update(source)
 
     def payload(self):
         return {
@@ -624,21 +701,33 @@ class AgentRun:
         by_ref = {f'P{i}': e for i, e in enumerate(self.state.evidence, 1)}
 
         if not refs:
-            # 模型漏传出处：用答案里的数值反查证据，能全部覆盖就接受并补上 refs
+            # 模型漏传出处：用答案里的数值反查证据，能全部覆盖就补上 refs
             needed = numbers_in(answer)
             supporting = [ref for ref, item in by_ref.items()
                           if needed and needed <= numbers_in(item.get('text') or '')]
             if needed and supporting:
-                args['refs'] = supporting[:4]
-                self.state.audit.append({'answer': answer[:200], 'refs': supporting[:4],
+                refs = supporting[:4]
+                args['refs'] = refs
+                self.state.audit.append({'answer': answer[:200], 'refs': refs,
                                          'verdict': 'accept_auto_refs'})
-                return {'ok': True, 'why': '', 'digest': f'auto refs {supporting[:2]}, {len(needed)} nums'}
-            if not needed:
+                # 关键：这里不 return。补引用之后，单位与归属核验还没做过。
+                # 否则"答案写 16 GPUs、原文是 16 TPU chips、只是没标 refs"
+                # 会从这一行直接放行——评价已复现。
+            elif not needed:
+                if has_cjk(answer):
+                    # 中文结论没有数字可反查，自动补引用只能靠猜。
+                    # 正确策略是要求模型自己标出处，而不是替它编一个。
+                    self.state.audit.append({'answer': answer[:200], 'refs': [],
+                                             'verdict': 'reject_zh_without_refs'})
+                    return {'ok': False,
+                            'why': '结论未标明引用的证据；不含数字的结论必须给出 refs（如 "P1"）',
+                            'digest': 'zh claim without refs'}
                 # 无数字断言的依据检查已在上方统一做过，这里只需记录放行
                 self.state.audit.append({'answer': answer[:200], 'refs': [], 'verdict': 'accept_no_number'})
                 return {'ok': True, 'why': '', 'digest': 'accepted without numbers'}
-            return {'ok': False, 'why': '未标明依据，且答案中的数值无法在任何证据中找到',
-                    'digest': 'no refs, unmatched numbers'}
+            else:
+                return {'ok': False, 'why': '未标明依据，且答案中的数值无法在任何证据中找到',
+                        'digest': 'no refs, unmatched numbers'}
 
         cited = []
         for ref in refs:
@@ -660,12 +749,22 @@ class AgentRun:
         # 但重构时没接进新裁判，这里接回来。
         hardware_gap = hardware_quantities(answer) - hardware_quantities(pool)
         if hardware_gap:
-            wider_hw = any(hardware_quantities(answer) <= hardware_quantities(e.get('text') or '')
-                           for e in self.state.evidence)
-            if not wider_hw:
+            # 答案的设备口径在别处有据：不算编造，但引用指错了。
+            # 这里必须把 refs 一起换掉——只放行不换引用，结论仍按旧页跳转，
+            # 用户点开看到的是 TPU 那篇，而答案说的是另一篇（评价已复现）。
+            rewired = [e for e in self.state.evidence
+                       if hardware_quantities(answer) <= hardware_quantities(e.get('text') or '')]
+            if not rewired:
                 return {'ok': False,
                         'why': f'设备数量/单位与原文不符：{sorted(hardware_gap)[:2]}',
                         'digest': 'hardware unit mismatch'}
+            own = {id(e): i for i, e in enumerate(self.state.evidence, 1)}
+            refs = [f'P{own[id(e)]}' for e in rewired][:4]
+            args['refs'] = refs
+            cited = rewired
+            pool = ' '.join((e.get('text') or '') for e in cited)
+            self.state.audit.append({'answer': answer[:200], 'refs': refs,
+                                     'verdict': 'accept_rewired_hardware_refs'})
         naked = numbers_in(answer) - numbers_in(pool)
         if naked:
             wider_items = [e for e in self.state.evidence
@@ -682,7 +781,24 @@ class AgentRun:
                 return {'ok': True, 'why': '', 'digest': f'widened refs -> {wider_refs}'}
             return {'ok': False, 'why': f'数值 {sorted(naked)[:3]} 不在引用的原文中',
                     'digest': f'checked {len(cited)} refs'}
-        self.state.audit.append({'answer': answer[:200], 'refs': [str(r) for r in refs],
+        # 中文答案对照英文原文：译文不保留逐词对应，语义比对用规则做不到。
+        # 放在数值/单位校验之后，只处理"没有数字可供核对"的中文结论：
+        # ① 专名（BERT/TPU/P100）在整个证据池里都查不到 → 视为编造；
+        # ② 其余中文断言无法核对，标记未核验，由出口如实显示，不冒充已核实。
+        if has_cjk(answer) and not numbers_in(answer):
+            terms = {w for w in TERM.findall(answer) if w not in STOPWORDS_EN}
+            wider_text = ' '.join((e.get('text') or '') for e in self.state.evidence)
+            invented = sorted(w for w in terms if w not in wider_text)
+            if invented:
+                # 只认"整个池都没有"的专名。术语出现在别处（尤其论文标题里的
+                # You/Need）不能判编造——实测会连拒三次正确答案。
+                return {'ok': False,
+                        'why': f'结论中的 {invented[:2]} 不在任何证据中，请核对后重答',
+                        'digest': 'zh term not in any evidence'}
+            self.state.unverified = True
+        # 统一把最终引用写回参数字典：出口从这里取，不再从模型原始 args 猜。
+        args['refs'] = [str(r).strip().upper() for r in refs]
+        self.state.audit.append({'answer': answer[:200], 'refs': args['refs'],
                                  'verdict': 'accept'})
         return {'ok': True, 'why': '', 'digest': f'accepted, {len(cited)} refs'}
 
@@ -729,11 +845,15 @@ class AgentRun:
                 verdict_args = dict(decision.args)
                 verdict_args.setdefault('reason', decision.reason)
                 verdict = self.critic(verdict_args)
-                self.state.steps.append(Step(index, 'finish', decision.args, decision.reason,
+                # 轨迹里存 critic 裁决后的 args，不是模型原始 args：
+                # 裁判可能补/换了 refs，而出口与前端都读这一步。存旧的等于
+                # "审计说 P2、结论仍按 P1 跳转"（评价复现的问题）。
+                self.state.steps.append(Step(index, 'finish', verdict_args, decision.reason,
                                              verdict['digest'], int((time.monotonic() - t0) * 1000),
                                              None if verdict['ok'] else 'critic 打回：' + verdict['why']))
                 if verdict['ok']:
                     self.state.answer = str(verdict_args.get('answer') or '')
+                    self.state.refs = [str(r).strip().upper() for r in (verdict_args.get('refs') or [])]
                     # 答案本身在说"没找到"时，状态应是 no_answer 而不是 completed。
                     # 实测：模型会把"论文未报告此项"写进 answer（这是对的），
                     # 但如果按 completed 处理，前端会把它当成一条已核实的结论展示。
@@ -807,6 +927,19 @@ class AgentRun:
             new_items = result.get('evidence', []) or []
             before = len(self.state.evidence)
             self.state.evidence.extend(new_items)
+            # 新出现的论文要进可检索范围：arXiv 补库后如果没有这一步，
+            # 模型看得到正文却不知道它的 document_id 可以用于后续对比（实测漏调 compare_papers）。
+            for item in new_items:
+                if isinstance(item, dict):
+                    doc_id = item.get('document_id')
+                    if doc_id and doc_id not in self.document_ids:
+                        self.document_ids.append(doc_id)
+            # 对比工具除了给模型读的文本，还带回一份结构化产物。
+            # 这里必须留住：答案说"逐项对比见下表"，表本身不在答案里。
+            comparison = result.get('comparison')
+            if isinstance(comparison, dict) and comparison.get('rows'):
+                self._merge_sources(comparison.pop('sources', None) or {})
+                self.state.comparison = comparison
             if 'query' in decision.args:
                 self.state.queries.append(str(decision.args['query'])[:120])
             self.state.steps.append(Step(

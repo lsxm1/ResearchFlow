@@ -17,7 +17,7 @@ type Comparison = {
   rows: {key: string; label: string; cells: ComparisonCell[]}[];
   findings?: {label: string; text: string; citations: Citation[]}[];
 };
-type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null}[]}}};
+type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null}[]}}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
@@ -420,7 +420,7 @@ function App() {
               </li>)}</ol>
             </details>}
             {task.result?.warnings.map((w,i) => <p className="warning" key={i}>{w}</p>)}
-            {!!task.result?.claims.length && <><h3>有来源的结论</h3>{task.result.claims.map((claim,i) => {const source = task.result?.evidence.find(x => x.id === claim.source_id); return <article className="claim" key={i}><p>{claim.text}</p><blockquote>{claim.quote}</blockquote>{source && <button onClick={() => openEvidence(source)}>原文 · 第{source.page}页 ↗</button>}</article>;})}</>}
+            {!!task.result?.claims.length && <><h3>有来源的结论</h3>{task.result.claims.map((claim,i) => {const source = task.result?.evidence.find(x => x.id === claim.source_id); return <article className="claim" key={i}><p>{claim.text}</p>{claim.quote && <blockquote>{claim.quote}</blockquote>}{source && <button onClick={() => openEvidence(source)}>原文 · 第{source.page}页 ↗</button>}{claim.verified === false && <p className="result-note">{source ? '该结论为中文表述，未能逐词核对英文原文，请对照引句判断。' : '该结论未标明出处。'}</p>}</article>;})}</>}
             {task.result?.comparison ? <>
               <ComparisonTable table={task.result.comparison} evidence={task.result.evidence} openEvidence={openEvidence}/>
               <p><a href={`/api/tasks/${task.id}/report.md`}>下载研究报告 · Markdown</a></p>

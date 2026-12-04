@@ -244,8 +244,12 @@ def create_comparison(body: CompareRequest):
     # 目标论文不单独存库，而是写进问题文本——让"要不要先补这篇"仍由模型判断，
     # 而不是被代码偷换成"先下载这篇"的固定步骤。
     if body.target_paper.strip():
+        # 措辞要讲清"谁和谁对比"：只写"目标论文"，模型会把勾选的那篇当成"非目标"，
+        # 实测出现过"证据里只有 BERT、没有目标论文硬件"这种自我误导的结论。
         body.question = (f'{body.question.strip()}\n'
-                         f'（需要对比的目标论文：{body.target_paper.strip()}，若库中没有请自行检索补齐）')
+                         f'（对比对象是《{body.target_paper.strip()}》，勾选的论文是另一方。'
+                         f'若库中没有这篇对比对象，先用 search_arxiv 找到并用 fetch_id 下载入库，'
+                         f'再用 compare_papers 对两篇逐项对比。）')
     return enqueue_task(body, agent.execute)
 
 

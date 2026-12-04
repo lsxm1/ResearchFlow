@@ -285,7 +285,8 @@ def comparison_report(task, base_url):
         if table:
             heading = ' · '.join(filter(None, (table.get('model'), table['heading'])))
             cell = f" · 表格第 {table['row']} 行第 {table['column']} 列（{heading}）"
-        return f"{page} [{source['title']} · 第 {source['page']} 页{cell}{ocr}]({base_url}{source['file_url']})"
+        return (f"{page} [{source.get('title') or '原文'} · 第 {source.get('page', 0)} 页{cell}{ocr}]"
+                f"({base_url}{source.get('file_url') or ''})")
 
     lines = ['# ResearchFlow 研究报告', '', '## 研究问题', task['question'], '', '## 论文',
              *[f"- {item['title']} · {item['filename']}" for item in table['papers']]]
@@ -316,8 +317,15 @@ def comparison_report(task, base_url):
                 measurement = f" {excerpt['display']}" if excerpt.get('display') else ''
                 lines.append(f"  - **{excerpt['label']}{measurement}** · {value}")
                 lines.append('    - 检索词 · ' + ' / '.join(excerpt['searched_queries']))
-            if source is None and not cell.get('excerpts'):
-                lines.append('  - 未检得匹配片段。')
+            if not cell.get('excerpts'):
+                # 扁平 cell 形态（决策循环的 compare_papers 直接返回 find_cells 的结果）：
+                # 只有一个 source_id + quote，没有 facets 下的 excerpts 列表。
+                # 不处理这一支，报告会对每一格都写"未检得匹配片段"——明明取到了证据。
+                if source is not None:
+                    mark = ' · 仅候选，待核对' if cell.get('status') == 'candidate' else ''
+                    lines.append('  - ' + citation(source, cell.get('quote') or source.get('text') or '') + mark)
+                else:
+                    lines.append('  - 未检得匹配片段。')
             elif source is not None:
                 if cell.get('text'):
                     lines.append(f"  - 模型摘要：{cell['text']}")

@@ -197,7 +197,7 @@ class CompareToolTest(unittest.TestCase):
 
     def test_unknown_field_lists_available_ones(self):
         tools = make_tools(['a', 'b'], question='compare')
-        result = tools['compare_papers']['run']({'document_ids': ['a', 'b'], 'fields': ['training hardware']})
+        result = tools['compare_papers']['run']({'document_ids': ['a', 'b'], 'fields': ['quantum volume']})
         self.assertIn('不支持的对比字段', result['degraded'])
         self.assertIn('hardware', result['degraded'], '应告诉模型正确字段名，否则它会盲试')
 
@@ -205,6 +205,18 @@ class CompareToolTest(unittest.TestCase):
         tools = make_tools(['a'], question='compare')
         result = tools['compare_papers']['run']({'document_ids': ['a'], 'fields': ['hardware']})
         self.assertIn('至少需要两篇', result['degraded'])
+
+    def test_chinese_field_labels_are_accepted(self):
+        """模型用中文标签写字段时不该被拒：拒绝一次就浪费一步预算。
+
+        实测：补库任务里 6 步中 3 步花在改字段名上，最后没步数作答。
+        """
+        tools = make_tools(['a', 'b'], question='compare')
+        from app.db import init_db
+        init_db()   # 字段校验在查库之前，这里要走到查库那一步才算验到映射
+        for field in ('训练硬件', 'GPU/TPU 型号与数量', 'training time', 'model size'):
+            result = tools['compare_papers']['run']({'document_ids': ['a', 'b'], 'fields': [field]})
+            self.assertNotIn('不支持的对比字段', result.get('degraded') or '', f'{field} 应被映射到已有字段')
 
 
 class ArxivFetchTest(unittest.TestCase):
@@ -457,6 +469,154 @@ class EvidenceTest(unittest.TestCase):
         """100,000 / 100000 / 300k 三种写法应归一到同一数值，避免误拒。"""
         self.assertEqual(numbers_in('trained for 100,000 steps'), numbers_in('共 100000 步'))
         self.assertEqual(numbers_in('300k steps'), numbers_in('300,000 steps'))
+
+    def test_numbers_followed_by_chinese_characters_are_extracted(self):
+        """中文答案的数字后面直接跟汉字，也必须能抽出。
+
+        真实跑出来的误拒：答案写"base 模型 100,000 步"，被判成
+        "数值 100 不在原文中"——千分位被拆开、且右边界不认汉字。
+        """
+        self.assertEqual(numbers_in('base 模型 100,000 步约 12 小时'), {'100000', '12'})
+        self.assertEqual(numbers_in('big 模型 300,000 步约 3.5 天'), {'300000', '3.5'})
+        self.assertEqual(numbers_in('8块 P100 GPU'), {'8'}, '型号里的数字不算数量')
+
+
+class FallbackVerdictTest(unittest.TestCase):
+    """兜底合成不是免检通道。
+
+    评价复现：证据只有"16 个 TPU 芯片"，模型连续两次空答，兜底输出"999 块 GPU"，
+    结果仍被标 completed/fallback。兜底不校验，等于用代码替模型掩盖幻觉。
+    """
+
+    EVIDENCE = [{'id': 's1', 'document_id': 'd1', 'page': 3,
+                 'text': 'Training used 8 NVIDIA P100 GPUs.'}]
+
+    def _fallback(self, answer):
+        run = AgentRun('q', {}, lambda a, b: json.dumps({'answer': answer, 'refs': []}), ['d1'])
+        run.state.evidence = [dict(item) for item in self.EVIDENCE]
+        run._fallback_answer(0)
+        return run
+
+    def test_fabricated_fallback_is_not_completed(self):
+        run = self._fallback('The model used 999 GPUs.')
+        self.assertEqual(run.state.status, 'no_answer', '兜底编造不能标成完成')
+        self.assertIn('未通过证据校验', run.state.limitation)
+
+    def test_supported_fallback_is_completed_and_cites(self):
+        run = self._fallback('Training used 8 NVIDIA P100 GPUs.')
+        self.assertEqual(run.state.status, 'completed', run.state.limitation)
+        self.assertEqual(run.state.origin, 'fallback')
+        self.assertEqual(run.state.refs, ['P1'], '兜底结论也要带上出处')
+
+
+class CriticRefsWriteBackTest(unittest.TestCase):
+    """裁判更正引用后，轨迹与出口必须是同一份。
+
+    评价复现：审计记录里 P1 改成 P2，最终 step 仍存 P1，前端按 P1 跳转。
+    """
+
+    def test_final_refs_follow_critic_correction(self):
+        evidence = [{'page': 5, 'section': '5', 'text': 'The fine-tuning results are shown in Table 1.'},
+                    {'page': 9, 'section': '5.3', 'text': 'BERT-Large was trained on 16 Cloud TPUs (64 chips).'}]
+        tools = {'search_evidence': {'when': 'find', 'args': {'query': 'q'},
+                                     'run': lambda args: {'evidence': evidence}}}
+        run = AgentRun('q', tools, scripted(
+            action('search_evidence', query='hardware'),
+            action('finish', answer='BERT-Large was trained on 16 Cloud TPUs.', refs=['P1']),
+        ), ['d1']).run()
+        self.assertEqual(run.status, 'completed', run.limitation)
+        self.assertEqual(run.refs, ['P2'], '出口应使用更正后的引用')
+        self.assertEqual(run.steps[-1].args.get('refs'), ['P2'], '轨迹也要记更正后的引用')
+
+
+class ComparisonPassThroughTest(unittest.TestCase):
+    """对比工具的结构化产物必须一路留到出口。
+
+    否则答案能说"见下表"，而表不在结果里：报告接口 409、前端画不出对比表。
+    """
+
+    SOURCE = {'id': 's1', 'document_id': 'd1', 'page': 3, 'text': '8 NVIDIA P100 GPUs.',
+              'title': 'Attention Is All You Need', 'file_url': '/api/documents/d1/file#page=3'}
+
+    def _tools(self):
+        def compare(args):
+            return {'evidence': [{'id': 's1', 'document_id': 'd1', 'page': 3,
+                                  'text': '8 NVIDIA P100 GPUs.', 'kind': 'comparison_table'}],
+                    'comparison': {
+                        'papers': [{'id': 'd1', 'title': 'Attention Is All You Need', 'filename': 'a.pdf'}],
+                        'rows': [{'key': 'hardware', 'label': '训练硬件',
+                                  'cells': [{'document_id': 'd1', 'status': 'verified_excerpt',
+                                             'source_id': 's1', 'quote': '8 NVIDIA P100 GPUs.'}]}],
+                        'findings': [], 'sources': {'s1': dict(self.SOURCE)}}}
+        return {'compare_papers': {'when': 'cmp', 'args': {}, 'run': compare}}
+
+    def test_comparison_reaches_run_state(self):
+        run = AgentRun('q', self._tools(), scripted(
+            action('compare_papers'),
+            action('finish', answer='It used 8 NVIDIA P100 GPUs.', refs=['P1']),
+        ), ['d1']).run()
+        self.assertEqual(run.status, 'completed', run.limitation)
+        self.assertIsNotNone(run.comparison, '结构化对比结果不能丢在工具返回值里')
+        self.assertEqual(run.comparison['rows'][0]['key'], 'hardware')
+
+    def test_sources_are_merged_into_evidence_without_reindexing(self):
+        run = AgentRun('q', self._tools(), scripted(
+            action('compare_papers'),
+            action('finish', answer='It used 8 NVIDIA P100 GPUs.', refs=['P1']),
+        ), ['d1']).run()
+        # 证据被就地升级成完整来源（点原文需要 title/file_url），编号不变
+        self.assertEqual(run.evidence[0]['id'], 's1')
+        self.assertEqual(run.evidence[0]['title'], 'Attention Is All You Need')
+        self.assertIn('file_url', run.evidence[0])
+        # sources 只在内部用于合并，不重复进结果
+        self.assertNotIn('sources', run.comparison)
+
+
+class ChineseClaimTest(unittest.TestCase):
+    """中文断言：规则核不了语义，但能核两件事。
+
+    评价复现：中文无数字的编造断言被直接放行——因为依据检查只认英文词，
+    中文答案取出来的实词是空列表，检查等于没做。
+    """
+
+    BERT = [{'page': 3, 'section': '3',
+             'text': 'Training of BERT was performed on 4 Cloud TPUs. The model uses a bidirectional encoder.'}]
+
+    def _verdict(self, answer, refs):
+        run = AgentRun('q', {}, lambda a, b: '', ['d1'])
+        run.state.evidence = self.BERT
+        args = {'answer': answer, 'refs': refs, 'reason': ''}
+        return run.critic(args), args, run
+
+    def test_chinese_claim_without_refs_is_rejected(self):
+        verdict, _, _ = self._verdict('BERT 使用量子计算机完成训练。', [])
+        self.assertFalse(verdict['ok'], '无数字也没有出处的中文结论不能放行')
+
+    def test_chinese_term_not_in_cited_evidence_is_rejected(self):
+        verdict, _, _ = self._verdict('PaLM 使用 TPU 完成训练。', ['P1'])
+        self.assertFalse(verdict['ok'], '答案里的术语不在所引原文里，说明引用指错了')
+
+    def test_cited_chinese_claim_is_accepted_but_marked_unverified(self):
+        verdict, _, run = self._verdict('BERT 使用双向编码器作为预训练模型。', ['P1'])
+        self.assertTrue(verdict['ok'], verdict['why'])
+        self.assertTrue(run.state.unverified, '逐词核不了就要如实标为未核验，不能当成已核实')
+
+
+class AutoRefsDeviceCheckTest(unittest.TestCase):
+    """自动补引用之后，设备单位校验不能被跳过。
+
+    评价复现：同样的错误答案没给 refs 就被放行——补引用分支在单位校验之前 return。
+    """
+
+    BERT = [{'page': 3, 'section': '3',
+             'text': 'Training of BERT was performed on 4 Cloud TPUs (16 TPU chips total).'}]
+
+    def test_auto_refs_still_rejects_wrong_unit(self):
+        run = AgentRun('q', {}, lambda a, b: '', ['d1'])
+        run.state.evidence = self.BERT
+        args = {'answer': 'BERT was trained on 16 GPUs.', 'refs': [], 'reason': ''}
+        verdict = run.critic(args)
+        self.assertFalse(verdict['ok'], '补上引用不等于通过单位校验')
 
 
 if __name__ == '__main__':

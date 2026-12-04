@@ -63,6 +63,40 @@ def _resolve_doc(value, fallback):
     return fallback[0] if fallback else text
 
 
+def _canonical_field(name: str) -> str:
+    """把模型写的字段名映射到 FIELDS 的 key。
+
+    实测模型三种写法都出现过：英文 key（hardware）、中文标签（训练硬件）、
+    自然语言（GPU/TPU 型号与数量）。第三种如果直接拒，它会改三次名，
+    6 步预算里有一半花在这上面。关键词按"具体度高"排序，避免"训练"这种
+    泛词把"训练目标"误判成"训练时长"。
+    """
+    text = name.strip()
+    if text in FIELDS:
+        return text
+    for key, field in FIELDS.items():
+        if text == field.label:
+            return key
+    lowered = text.lower()
+    keywords = (
+        ('hardware', ('gpu', 'tpu', '硬件', '显卡', '设备', '芯片')),
+        ('schedule', ('步数', 'steps', '时长', '耗时', 'schedule', '小时', 'hours', 'time')),
+        ('parameters', ('参数量', '参数', 'parameter', 'model size')),
+        ('optimizer', ('优化器', 'optimizer', '学习率', 'learning rate')),
+        ('objective', ('训练目标', 'objective', '损失', 'loss')),
+        ('data', ('数据集', '训练数据', 'dataset', '语料', 'corpus')),
+        ('context', ('上下文', 'context', '序列长度', 'sequence length')),
+        ('architecture', ('结构', 'architecture', '层数', 'layers')),
+        ('layer_norm', ('归一化', 'norm')),
+        ('metrics', ('指标', 'metric', '准确率', 'accuracy', 'glue', 'squad')),
+        ('energy', ('能耗', 'energy', '功耗')),
+    )
+    for key, words in keywords:
+        if any(word in lowered for word in words):
+            return key
+    return text
+
+
 def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, question: str = ''):
     """构造工具集。document_ids 为空时只保留检索类工具。"""
     doc_ids = list(document_ids)
@@ -257,6 +291,10 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
         之前只被旧的固定流水线使用，模型调不到。现在包成工具，由模型决定要不要用。
         """
         fields = [str(f).strip() for f in (args.get('fields') or []) if str(f).strip()]
+        # 模型会直接用中文标签或自然语言写字段（"训练硬件"/"GPU/TPU 数量"）。
+        # 硬性拒绝会让它反复试错：实测补库任务里，6 步预算被字段名烧掉 3 步，
+        # 最后没步数作答。标签本就在 FIELDS 里，映射回 key 比让模型猜更省。
+        fields = [_canonical_field(f) for f in fields]
         available = sorted(FIELDS)
         if not fields:
             from .compare_plan import requested_fields, DEFAULT_FIELDS
@@ -269,7 +307,8 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             return {'degraded': '对比至少需要两篇已入库论文（document_ids 给两个以上）', 'evidence': []}
         with connect() as con:
             rows = con.execute(
-                f"SELECT id,filename,title FROM documents WHERE id IN ({','.join('?' * len(ids))})",
+                f"SELECT id,filename,title,arxiv_id FROM documents "
+                f"WHERE id IN ({','.join('?' * len(ids))})",
                 ids).fetchall()
         # 必须按调用方给的顺序重排：SQL IN 不保证返回顺序，而对比表的列顺序
         # 决定了"哪个数据属于哪篇论文"。顺序一乱就是张冠李戴，
@@ -306,10 +345,26 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
                'section': e.get('section'), 'text': e.get('text') or e.get('quote') or '',
                'kind': 'comparison_table', 'source': 'comparison'}
               for e in evidence.values()] if isinstance(evidence, dict) else list(evidence or [])
+        # 结构化产物单独带回，供任务出口使用：前端的分项对比表、单元格高亮、
+        # 报告下载都依赖 papers/rows/findings 和带坐标的证据。
+        # 证据按 id 原样保留（含 title/file_url/bbox/table），不在这里压缩——
+        # 压缩成 text/page 就丢了"点开原文到第几页第几行"的定位信息。
+        sources = {e['id']: e for e in (evidence if isinstance(evidence, list) else evidence.values())
+                   if isinstance(e, dict) and e.get('id')}
+        columns = [{'id': p['id'], 'title': p.get('title') or p.get('filename') or '',
+                    'filename': p.get('filename') or ''} for p in papers]
+        try:
+            from .comparison_facts import grounded_findings
+            findings = grounded_findings(papers, cells)
+        except Exception:  # noqa: BLE001
+            # findings 是增强项（跨论文结论），取不到不应让整张表作废
+            findings = []
         summary = '\n'.join(lines) or '没有取到任何字段'
-        return {'evidence': ev + [{ 'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
+        return {'evidence': ev + [{'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
                                     'kind': 'comparison_summary', 'source': 'comparison',
                                     'text': '结构化对比结果：\n' + summary}],
+                'comparison': {'papers': columns, 'rows': cells, 'findings': findings,
+                               'sources': sources},
                 'degraded': None if lines else '没有任何字段取到证据'}
 
     return {

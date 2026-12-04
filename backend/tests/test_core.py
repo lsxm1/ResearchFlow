@@ -142,11 +142,10 @@ class CoreTests(unittest.TestCase):
 
 
     def compare_rows(self, ids, fields, question='', variants=()):
-        """直接调 find_cells 验证对比能力（决策循环已接管 /api/tasks/compare）。
+        """直接调 find_cells 验证对比能力本身（逐篇逐字段取证是否准确）。
 
-        对比入口并入 Agent 后，HTTP 层不再产出 result['comparison']。
-        这些测试真正要验的是"逐篇逐字段取证是否准确"，所以直接测底层函数，
-        断言可以保持原样——换成验包装层反而会丢掉 excerpt 级别的细节。
+        HTTP 入口由 Agent 接管后，结果结构由 tools.compare_papers 带回，
+        这一支单独验的是 find_cells 的输出；端到端出口另见 ComparisonOutputTest。
         """
         from app.comparison import find_cells
         with connect() as con:
@@ -164,6 +163,59 @@ class CoreTests(unittest.TestCase):
         doc = wait_for(self.client, f'/api/documents/{doc_id}', 'status', {'ready','failed'})
         self.assertEqual(doc['status'], 'ready')
         return doc_id
+
+    def test_compare_tool_returns_structured_table(self):
+        """对比工具必须带回可用表格，而不是只有一段总结文字。
+
+        评价复现：工具只把结果压成文本，前端拿不到 rows/cells，
+        原有的分项对比表、单元格高亮、报告下载全部失效。
+        """
+        from app.tools import make_tools
+        first = self.upload_ready()
+        text = 'Our model is trained on 8 NVIDIA P100 GPUs for 100,000 steps with Adam.'
+        created = self.client.post('/api/documents', files={'file': ('second.pdf', pdf_bytes(text), 'application/pdf')})
+        self.assertEqual(created.status_code, 201)
+        second = created.json()['document']['id']
+        self.assertEqual(wait_for(self.client, f'/api/documents/{second}', 'status', {'ready', 'failed'})['status'], 'ready')
+
+        tools = make_tools([first, second], question='compare training hardware')
+        result = tools['compare_papers']['run']({'document_ids': [first, second], 'fields': ['hardware']})
+        table = result.get('comparison')
+        self.assertIsNotNone(table, result.get('degraded'))
+        # 列顺序必须等于传入顺序：SQL IN 不保证顺序，乱序会让数据张冠李戴
+        self.assertEqual([paper['id'] for paper in table['papers']], [first, second])
+        self.assertTrue(table['rows'], '至少要有一行字段')
+        for cell in table['rows'][0]['cells']:
+            if cell.get('source_id'):
+                source = table['sources'].get(cell['source_id'])
+                self.assertIsNotNone(source, '单元格引用的证据必须能查到')
+                self.assertIn('file_url', source, '点原文需要文件链接，不能只剩 text/page')
+
+    def test_report_is_downloadable_after_agent_comparison(self):
+        """对比任务走决策循环后，报告入口不能恒 409。
+
+        评价复现：report.md 只认 result['comparison']，而 Agent 结果从没写过这个字段。
+        """
+        doc_id = self.upload_ready()
+        table = {'papers': [{'id': doc_id, 'title': 'Attention Is All You Need', 'filename': 'a.pdf'}],
+                 'rows': [{'key': 'hardware', 'label': '训练硬件',
+                           'cells': [{'document_id': doc_id, 'status': 'verified_excerpt',
+                                      'source_id': 's1', 'quote': 'eight NVIDIA P100 GPUs'}]}],
+                 'findings': []}
+        result = {'mode': 'agent', 'claims': [], 'warnings': [],
+                  'evidence': [{'id': 's1', 'document_id': doc_id, 'page': 1, 'title': 'Attention Is All You Need',
+                                'text': 'eight NVIDIA P100 GPUs', 'source': 'text',
+                                'file_url': f'/api/documents/{doc_id}/file#page=1'}],
+                  'comparison': table}
+        task_id = uuid4().hex
+        with connect() as con:
+            con.execute('INSERT INTO tasks (id,question,document_ids,status,result) VALUES (?,?,?,?,?)',
+                        (task_id, 'compare hardware', json.dumps([doc_id]), 'completed', json.dumps(result)))
+        response = self.client.get(f'/api/tasks/{task_id}/report.md')
+        self.assertEqual(response.status_code, 200, response.text[:200])
+        # 扁平 cell 也要渲染出引句：只认 excerpts 会让每一格都写"未检得匹配片段"
+        self.assertIn('eight NVIDIA P100 GPUs', response.text)
+        self.assertIn(f'/api/documents/{doc_id}/file', response.text)
 
     def test_renaming_cannot_bypass_exact_duplicate_detection(self):
         doc_id = self.upload_ready()
