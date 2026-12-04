@@ -236,7 +236,17 @@ def create_comparison(body: CompareRequest):
         raise HTTPException(422, '多篇对比直接使用勾选的论文，请清空目标论文栏。')
     if len(body.question.strip()) < 2:
         raise HTTPException(422, '请填写研究问题。')
-    return enqueue_task(body, comparison.execute, body.target_paper.strip())
+    # 决策：对比也走决策循环，旧的 comparison.execute 不再作为主路径。
+    # 第一次切换时回滚过：决策循环没有对比能力，会丢掉 994 行的参数表解析与
+    # 训练口径对齐。现在 compare_papers 已把 find_cells 包成工具（11 个字段、
+    # 逐篇取证、缺项显式标注），切换不再损失能力。
+    #
+    # 目标论文不单独存库，而是写进问题文本——让"要不要先补这篇"仍由模型判断，
+    # 而不是被代码偷换成"先下载这篇"的固定步骤。
+    if body.target_paper.strip():
+        body.question = (f'{body.question.strip()}\n'
+                         f'（需要对比的目标论文：{body.target_paper.strip()}，若库中没有请自行检索补齐）')
+    return enqueue_task(body, agent.execute)
 
 
 @app.get('/api/tasks')

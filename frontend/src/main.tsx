@@ -5,7 +5,9 @@ import { Discovery, Graph, Reading, Writing } from './ResearchTools';
 import './style.css';
 
 type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; file_url: string; error?: string; version?: number; archived: boolean};
-type Evidence = {id: string; document_id: string; title: string; filename: string; page: number; text: string; bbox: number[]; score: number; file_url: string; source?: 'native' | 'ocr'; table?: {caption: string; row: number; column: number; heading: string; model?: string}};
+// score 为可选：决策循环的工具（读章节、抽表格）不产生 BM25 分数，
+// 章节归属则来自版面结构。前端不能假设这两者一定存在。
+type Evidence = {id: string; document_id: string; title?: string; filename?: string; page: number; text: string; bbox?: number[]; score?: number | null; section?: string | null; kind?: string | null; block_id?: string | null; file_url?: string; source?: 'native' | 'ocr'; table?: {caption: string; row: number; column: number; heading: string; model?: string}};
 type Citation = {source_id: string; quote: string};
 type ComparisonExcerpt = {label: string; display?: string; source_id?: string; quote?: string; searched_queries: string[];
   alternatives?: {label: string; display: string; source_id: string; quote: string}[]};
@@ -15,7 +17,7 @@ type Comparison = {
   rows: {key: string; label: string; cells: ComparisonCell[]}[];
   findings?: {label: string; text: string; citations: Citation[]}[];
 };
-type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison}};
+type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null}[]}}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
@@ -42,7 +44,7 @@ function EvidenceCards({sources, openEvidence}: {sources: Evidence[]; openEviden
     </div>
     <strong>{source.title}</strong>
     <p>{source.text}</p>
-    <small>BM25 {source.score.toFixed(2)} · {source.source === 'ocr' ? 'OCR 识别片段' : '原文块已定位'}</small>
+    <small>{typeof source.score === 'number' ? `BM25 ${source.score.toFixed(2)}` : (source.section ? `第 ${source.section} 节` : '原文块已定位')} · {source.source === 'ocr' ? 'OCR 识别片段' : '原文块已定位'}</small>
   </article>)}</>;
 }
 
@@ -406,7 +408,17 @@ function App() {
           {tasks.length > 0 && <div className="task-history"><label htmlFor="history">任务记录</label><select id="history" value={taskId} onChange={e => setTaskId(e.target.value)}><option value="">选择已保存的任务</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.question.slice(0,55)} · {t.status}</option>)}</select></div>}
           <div className="task-output" ref={taskOutput} aria-live="polite">{task ? <>
             <div className="output-title"><h3>执行记录</h3><span className={`state ${task.status}`}>{({queued:'排队中',running:'执行中',completed:'已完成',failed:'失败'} as Record<string,string>)[task.status]}</span></div>
-            <ol className="timeline">{task.events.map((event,i) => <li key={i}><strong>{event.tool}</strong><span>{event.message}</span></li>)}</ol>
+            <ol className="timeline">{task.events.map((event,i) => <li key={i} data-agent={event.tool === 'agent' || event.step?.startsWith('act_') ? 'yes' : undefined}><strong>{event.tool === 'agent' ? '决策' : event.tool}</strong><span>{event.message}</span></li>)}</ol>
+            {task.result?.trace && <details className="agent-trace" open>
+              <summary>每步决策明细 · {task.result.trace.status === 'completed' ? (task.result.trace.origin === 'fallback' ? '已作答（证据兜底）' : '模型自主作答') : task.result.trace.status === 'no_answer' ? '明确未找到' : '预算耗尽'} · {task.result.trace.steps.length} 步</summary>
+              <p className="result-note">每一步由模型依据上一步的工具返回决定。理由为模型自述，已与工具参数核对。</p>
+              <ol className="timeline">{task.result.trace.steps.map(step => <li key={step.index} data-agent="yes">
+                <strong>{step.index}. {step.action}</strong>
+                <span>{step.reason || '（无说明）'}</span>
+                {step.degraded && <span className="inline-error">{step.degraded}</span>}
+                <span className="result-note">{step.elapsed_ms}ms{step.args?.query ? ` · 检索「${step.args.query}」` : ''}{step.args?.section ? ` · 第 ${step.args.section} 节` : ''}</span>
+              </li>)}</ol>
+            </details>}
             {task.result?.warnings.map((w,i) => <p className="warning" key={i}>{w}</p>)}
             {!!task.result?.claims.length && <><h3>有来源的结论</h3>{task.result.claims.map((claim,i) => {const source = task.result?.evidence.find(x => x.id === claim.source_id); return <article className="claim" key={i}><p>{claim.text}</p><blockquote>{claim.quote}</blockquote>{source && <button onClick={() => openEvidence(source)}>原文 · 第{source.page}页 ↗</button>}</article>;})}</>}
             {task.result?.comparison ? <>

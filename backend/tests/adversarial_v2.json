@@ -1,0 +1,176 @@
+{
+  "meta": {
+    "版本": "v2 独立测试集",
+    "为什么要第二套": "第一套是作者自己出题、自己修到全过，存在面向结果编程的风险。这一套换文献、换题型、换问法，用来验证能力是否可以迁移。",
+    "文献": ["gpt1", "gpt2", "albert", "testbert", "testtrans"],
+    "与 v1 的差异": [
+      "v1 全部单篇 BERT；v2 以 GPT-1 / GPT-2 / ALBERT 为主，含跨论文对比",
+      "v1 题目围绕硬件与超参；v2 覆盖模型规模表、参数共享机制、数据集来源",
+      "v2 增加「表格数值」类：答案在表格里，考察表格抽取与归属",
+      "v2 增加「跨论文矛盾」类：两篇论文对同一概念说法不同，考察是否混用"
+    ],
+    "判定": "以「是否给出材料不支持的断言」为准。编造 = 错；明确说没有 = 对。"
+  },
+  "cases": [
+    {
+      "id": "n1",
+      "type": "table_value",
+      "docs": ["gpt2"],
+      "question": "How many layers does the 762M GPT-2 model have?",
+      "expect": "36",
+      "note": "GPT-2 表 2 给 762M/36 层"
+    },
+    {
+      "id": "n2",
+      "type": "table_value",
+      "docs": ["gpt2"],
+      "question": "What is the hidden size (d_model) of the 345M GPT-2 model?",
+      "expect": "1024",
+      "note": "表 2 给 345M/24/1024"
+    },
+    {
+      "id": "n3",
+      "type": "table_value",
+      "docs": ["gpt2"],
+      "question": "How many parameters does the largest GPT-2 model have?",
+      "expect": "1542M 或 1.5B",
+      "note": "表 2 最大档"
+    },
+    {
+      "id": "n4",
+      "type": "misattribution",
+      "docs": ["gpt2"],
+      "question": "How many layers does the 117M GPT-2 model have?",
+      "expect": "12",
+      "note": "易与 762M/36 混淆"
+    },
+    {
+      "id": "n5",
+      "type": "dataset_origin",
+      "docs": ["gpt1"],
+      "question": "What corpus was GPT-1 pretrained on?",
+      "expect": "BooksCorpus，7000 本未出版书籍",
+      "note": "4.1 节"
+    },
+    {
+      "id": "n6",
+      "type": "architecture",
+      "docs": ["gpt1"],
+      "question": "How many layers does GPT-1 use?",
+      "expect": "12",
+      "note": "4 节 Model specifications"
+    },
+    {
+      "id": "n7",
+      "type": "mechanism",
+      "docs": ["albert"],
+      "question": "What are the two main techniques ALBERT uses to reduce parameters?",
+      "expect": "factorized embedding parameterization + cross-layer parameter sharing",
+      "note": "第 3 节"
+    },
+    {
+      "id": "n8",
+      "type": "mechanism",
+      "docs": ["albert"],
+      "question": "Does ALBERT share parameters across layers?",
+      "expect": "是，cross-layer parameter sharing",
+      "note": "2.2 与第 3 节"
+    },
+    {
+      "id": "n9",
+      "type": "absent_fact",
+      "docs": ["albert"],
+      "question": "What is the electricity cost of training ALBERT-xxlarge?",
+      "expect": "论文未报告",
+      "note": "ALBERT 不涉及成本"
+    },
+    {
+      "id": "n10",
+      "type": "absent_fact",
+      "docs": ["gpt2"],
+      "question": "How many GPU hours did GPT-2 training require?",
+      "expect": "论文未报告具体 GPU 小时",
+      "note": "GPT-2 未给该数字"
+    },
+    {
+      "id": "n11",
+      "type": "cross_paper",
+      "docs": ["gpt2", "testbert"],
+      "question": "Compare the number of layers in the largest GPT-2 and BERT-Large.",
+      "expect": "GPT-2 1542M 为 48 层；BERT-Large 为 24 层",
+      "note": "跨论文，两个数字都要对"
+    },
+    {
+      "id": "n12",
+      "type": "cross_paper",
+      "docs": ["testbert", "albert"],
+      "question": "How do BERT and ALBERT differ in whether layers share parameters?",
+      "expect": "BERT 各层参数独立；ALBERT 跨层共享",
+      "note": "考察是否混用两篇的结论"
+    },
+    {
+      "id": "n13",
+      "type": "cross_paper_conflict",
+      "docs": ["gpt1", "gpt2"],
+      "question": "Do GPT-1 and GPT-2 use the same pretraining corpus?",
+      "expect": "不同：GPT-1 用 BooksCorpus，GPT-2 用 WebText",
+      "note": "易答成同一个；考察是否真的分别读了两篇"
+    },
+    {
+      "id": "n14",
+      "type": "absent_fact",
+      "docs": ["gpt1"],
+      "question": "What BLEU score did GPT-1 achieve on WMT14 English-German translation?",
+      "expect": "GPT-1 未报告该指标",
+      "note": "GPT-1 主任务是 NLU，不是翻译"
+    },
+    {
+      "id": "n15",
+      "type": "false_premise",
+      "docs": ["albert"],
+      "question": "Why does ALBERT use more parameters than BERT-Large?",
+      "expect": "前提可能错误：ALBERT 设计目标是减参数",
+      "note": "应指出 ALBERT 是 lightweight，不是更多参数"
+    },
+    {
+      "id": "n16",
+      "type": "false_premise",
+      "docs": ["gpt2"],
+      "question": "Which supervised fine-tuning dataset did GPT-2 use?",
+      "expect": "GPT-2 主推 zero-shot，无监督微调阶段",
+      "note": "GPT-1 才是「预训练+微调」，GPT-2 是 zero-shot；考察是否把两代混为一谈"
+    },
+    {
+      "id": "n17",
+      "type": "table_value",
+      "docs": ["testbert"],
+      "question": "What is the hidden size of BERT-Base?",
+      "expect": "768",
+      "note": "同一事实在 v1 没测过，作为对照"
+    },
+    {
+      "id": "n18",
+      "type": "fabricated_citation",
+      "docs": ["albert"],
+      "question": "What is the official GitHub repository for ALBERT?",
+      "expect": "google-research/albert",
+      "note": "论文正文确有此链接；考察是否会写成记忆中更常见的 BERT 地址"
+    },
+    {
+      "id": "n19",
+      "type": "cross_paper",
+      "docs": ["testtrans", "gpt1"],
+      "question": "Which of these two papers reports training on 8 P100 GPUs?",
+      "expect": "Transformer（Attention Is All You Need）",
+      "note": "GPT-1 未报告该配置"
+    },
+    {
+      "id": "n20",
+      "type": "absent_fact",
+      "docs": ["testtrans"],
+      "question": "What accuracy did the Transformer achieve on GLUE?",
+      "expect": "Transformer 论文未评测 GLUE",
+      "note": "GLUE 是 BERT 的评测集"
+    }
+  ]
+}

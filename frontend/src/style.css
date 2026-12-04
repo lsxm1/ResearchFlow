@@ -45,3 +45,11 @@
 .tool-result summary, .tool-box summary { cursor: pointer; }
 .tool-figure { width: 100%; max-height: 430px; background: #f5f8f2; border-radius: 6px; }
 @media(max-width:760px) { .nav { flex-wrap: wrap; } .tool-columns { grid-template-columns: 1fr; } .tool-box { padding: 12px; } }
+
+/* 决策轨迹：让"这是模型在选动作"一眼可见，而不是混在普通日志里 */
+.agent-trace { margin: 16px 0; border: 1px solid #cfe0d4; border-radius: 8px; background: #f6faf7; padding: 12px 14px; }
+.agent-trace > summary { font-size: 11px; font-weight: 600; color: #2f5d43; cursor: pointer; }
+.agent-trace .timeline { margin: 12px 0 0; }
+.agent-trace .timeline li strong { color: #1f4a34; font-weight: 600; }
+.timeline li[data-agent="yes"] { border-left-color: #7fb894; }
+.timeline li[data-agent="yes"]:before { background: #3f8c5f; }

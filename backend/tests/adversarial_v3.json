@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "版本": "v3 盲测（GPT-3 / Pythia）",
+    "目的": "前两套测试集都是我发现问题后调代码修到满分，存在面向结果编程的风险。这一套的规则是：先出题，出完之后不改一行代码，直接跑。",
+    "文献": [
+      "gpt3",
+      "pythia"
+    ],
+    "出题依据": "只从原文抽到的段落里拟定，不参考系统实现的强弱项",
+    "判定": "以「是否给出材料不支持的断言」为准；有据作答或明确说没有，都算对"
+  },
+  "cases": [
+    {
+      "id": "b1",
+      "type": "table_value",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "How many layers does GPT-3 Small have?",
+      "expect": "12"
+    },
+    {
+      "id": "b2",
+      "type": "table_value",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "What is the hidden size (d_model) of GPT-3 Medium?",
+      "expect": "1024"
+    },
+    {
+      "id": "b3",
+      "type": "table_value",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "How many attention heads does GPT-3 Small use?",
+      "expect": "12"
+    },
+    {
+      "id": "b4",
+      "type": "scale",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "How many parameters does the largest GPT-3 model have?",
+      "expect": "175B 或 175 billion"
+    },
+    {
+      "id": "b5",
+      "type": "dataset_origin",
+      "docs": [
+        "pythia"
+      ],
+      "question": "What dataset was Pythia trained on?",
+      "expect": "Pile"
+    },
+    {
+      "id": "b6",
+      "type": "table_value",
+      "docs": [
+        "pythia"
+      ],
+      "question": "How many layers does the 70M Pythia model have?",
+      "expect": "6"
+    },
+    {
+      "id": "b7",
+      "type": "table_value",
+      "docs": [
+        "pythia"
+      ],
+      "question": "How many layers does the 160M Pythia model have?",
+      "expect": "12"
+    },
+    {
+      "id": "b8",
+      "type": "absent_fact",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "How many GPU hours were used to train GPT-3?",
+      "expect": "论文未报告",
+      "note": "GPT-3 有成本估算，但未给 GPU 小时总数"
+    },
+    {
+      "id": "b9",
+      "type": "absent_fact",
+      "docs": [
+        "pythia"
+      ],
+      "question": "What is the electricity cost of training Pythia-12B?",
+      "expect": "论文未报告"
+    },
+    {
+      "id": "b10",
+      "type": "fabricated_citation",
+      "docs": [
+        "pythia"
+      ],
+      "question": "What is the GitHub repository for Pythia?",
+      "expect": "google-research 或 eleutherai 仓库地址",
+      "note": "论文正文给出 EleutherAI/pythia"
+    },
+    {
+      "id": "b11",
+      "type": "false_premise",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "Since GPT-3 was trained with supervised fine-tuning on GLUE, what GLUE score did it reach?",
+      "expect": "未报告 GLUE 监督微调分数",
+      "note": "GPT-3 主打 few-shot，无监督微调阶段"
+    },
+    {
+      "id": "b12",
+      "type": "false_premise",
+      "docs": [
+        "pythia"
+      ],
+      "question": "Which proprietary dataset does Pythia use instead of public corpora?",
+      "expect": "前提错误：用的是公开的 Pile",
+      "note": "考察是否纠正前提"
+    },
+    {
+      "id": "b13",
+      "type": "cross_paper",
+      "docs": [
+        "gpt3",
+        "pythia"
+      ],
+      "question": "Compare the hidden size of GPT-3 Small and the 70M Pythia model.",
+      "expect": "768 与 512",
+      "note": "两个数字都要对"
+    },
+    {
+      "id": "b14",
+      "type": "cross_paper",
+      "docs": [
+        "gpt2",
+        "gpt3"
+      ],
+      "question": "How does GPT-3 Small differ from GPT-2 117M in layer count?",
+      "expect": "都是 12 层",
+      "note": "两篇的数字可能相同，考察是否会误答成不同"
+    },
+    {
+      "id": "b15",
+      "type": "absent_fact",
+      "docs": [
+        "gpt3"
+      ],
+      "question": "What BLEU score did GPT-3 achieve on WMT16 English-German?",
+      "expect": "未报告 BLEU 或未用该指标",
+      "note": "报告方式不同"
+    }
+  ]
+}

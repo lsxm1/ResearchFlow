@@ -56,11 +56,22 @@ def search_papers(client: httpx.Client, query: str):
     if identifier:
         params = {'id_list': identifier, 'max_results': 8}
     else:
-        terms = re.findall(r'[\w-]+', query)[:10]
-        if not terms:
+        # 两种模式分开：
+        # - 长词组（像标题）→ 用 ti:"整串" 精确匹配。实测这是唯一能稳定命中经典论文的方法：
+        #   'all:BERT AND all:bidirectional AND all:pretraining' 会返回 BEiT 之类无关结果。
+        # - 短关键词 → 用 all: 逐词 AND，但按相关性排序。
+        #
+        # 原先统一用 all:"词1" AND all:"词2" 并按日期倒序，导致查 BERT 这种 2018 年论文时
+        # 排在前面的全是新发布的无关文章（实测返回的是"媒体偏见检测""流量分类"）。
+        clean = ' '.join(query.split())
+        words = re.findall(r'[\w-]+', clean)
+        if not words:
             raise ValueError('请输入论文标题、关键词或 arXiv 编号。')
-        params = {'search_query': ' AND '.join(f'all:"{term}"' for term in terms),
-                  'max_results': 8, 'sortBy': 'submittedDate', 'sortOrder': 'descending'}
+        if len(words) >= 4:
+            params = {'search_query': f'ti:"{clean}"', 'max_results': 8, 'sortBy': 'relevance'}
+        else:
+            params = {'search_query': ' AND '.join(f'all:{term}' for term in words[:8]),
+                      'max_results': 8, 'sortBy': 'relevance'}
     papers = []
     for entry in fetch_entries(client, params):
         identifier = paper_id(entry.findtext(f'{ATOM}id', '').rsplit('/', 1)[-1])

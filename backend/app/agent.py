@@ -191,6 +191,56 @@ def answer_with_model(task_id, question, ids, evidence, warnings):
     return claims, evidence, validation
 
 
+def ask_model_for_decision(system: str, payload: dict) -> str:
+    """决策循环用的单次调用。与 call_model 分开，因为决策必须拿到原始文本。"""
+    raw, _ = chat_completion(system, json.dumps(payload, ensure_ascii=False), structured=True, max_tokens=600)
+    return raw
+
+
+def run_agent_loop(task_id: str, question: str, ids: list[str]):
+    """执行决策循环，并把每一步写进 task events，让前端能看到"它为什么这么走"。
+
+    决策：这一步替换原来的 if/elif 路径。区别不在于调用次数，
+    而在于"下一步做什么"由模型依据工具返回结果决定，代码只负责执行和记账。
+    """
+    from .loop import AgentRun
+    from .tools import make_tools
+    from . import arxiv
+    import httpx
+
+    def arxiv_lookup(query: str):
+        """把 arXiv 检索包成工具需要的签名。失败由工具层降级，不在循环里抛。"""
+        with httpx.Client(timeout=15, trust_env=False) as client:
+            hits = arxiv.search_papers(client, query) or []
+        return [{'id': h.get('id', ''), 'title': h.get('title', ''),
+                 'summary': (h.get('abstract') or '')[:400]} for h in hits[:3]]
+
+    def arxiv_fetch(identifier: str):
+        """下载并入库，返回 (doc_id, title)。供模型在"找到论文后继续读正文"时调用。"""
+        with httpx.Client(timeout=60, trust_env=False, follow_redirects=True) as client:
+            doc_id = arxiv.download_pdf(client, identifier)
+        from .comparison import wait_for_document
+        row = wait_for_document(doc_id)
+        # 注意 wait_for_document 返回 sqlite3.Row，不支持 .get()——用 .get 会抛
+        # AttributeError 并被工具层包成"下载失败"，看起来像网络问题，实际是类型用错。
+        if row['status'] not in ('ready', 'partial'):
+            raise ValueError(f'arXiv:{identifier} 已下载但解析未完成（状态 {row["status"]}）')
+        title = row['title'] if 'title' in row.keys() else ''
+        return doc_id, title or identifier
+
+    tools = make_tools(ids, arxiv_search=arxiv_lookup, arxiv_fetch=arxiv_fetch, question=question)
+    runner = AgentRun(question, tools, ask_model_for_decision, ids)
+    run = runner.run()
+    # 只把"决策开始"和终态写进 events，逐步动作放在 result.trace 里单独渲染。
+    # 决策：两处都写会导致前端同一批动作显示两遍，反而让人看不清。
+    summary = {'search_evidence': '检索', 'read_section': '读章节',
+               'extract_table': '抽表格', 'search_arxiv': '查 arXiv', 'finish': '作答'}
+    actions = [summary.get(s.action, s.action) for s in run.steps]
+    update(task_id, event={'step': 'agent', 'tool': 'agent',
+                           'message': f'模型自主决策 {len(run.steps)} 步：{" → ".join(actions)}'})
+    return run
+
+
 def execute(task_id: str):
     try:
         with connect() as con:
@@ -198,34 +248,83 @@ def execute(task_id: str):
         question, ids = row['question'], json.loads(row['document_ids'])
         cfg = model_config()
         enabled = cfg['mode'] == 'openai_compatible' and bool(cfg['model'] and cfg['base_url'])
-        update(task_id, status='running', event={'step': 'plan', 'message': '检查选中文献并准备检索。', 'tool': 'workflow'})
-        evidence = collect_evidence(question, ids)
-        update(task_id, event={'step': 'retrieve', 'message': f'BM25检索返回{len(evidence)}条原文候选。', 'tool': 'search_evidence'})
         warnings = []
         claims = []
         validation = None
         mode = 'evidence_only'
-        if len(ids) == 1 and (indices := requested_adam_betas(question)):
+        loop_trace = None
+        evidence = []
+        if enabled:
+            # 有模型就走决策循环：路径由模型决定，而不是由这里的 if 决定。
+            # 注意这里不再预先跑一次 collect_evidence —— 检索是模型的第一个可选动作，
+            # 代码替它先检索等于把"要不要查、查什么"又写回代码里了。
+            update(task_id, status='running', event={'step': 'plan', 'tool': 'agent',
+                                                    'message': '决策循环开始：由模型判断下一步动作。'})
+            token = qa_deadline.set(monotonic() + QA_MODEL_BUDGET)
+            try:
+                run = run_agent_loop(task_id, question, ids)
+            except Exception as exc:  # noqa: BLE001
+                # 模型/网络中途挂掉时，已检索到的证据必须留住——用户至少能看原文。
+                # 之前这里直接抛给外层，证据随之丢失（实测：模型超时后 evidence 为空）。
+                log.warning('决策循环异常，降级为证据模式', exc_info=True)
+                evidence = collect_evidence(question, ids)
+                warnings.append(f'模型调用失败（{type(exc).__name__}），已保留原文证据供核对。')
+                mode = 'evidence_only'
+                run = None
+            finally:
+                qa_deadline.reset(token)
+            if run is None:
+                result = {'mode': mode, 'claims': claims,
+                          'evidence': evidence, 'warnings': list(dict.fromkeys(warnings))}
+                update(task_id, status='completed', result=result)
+                return
+            loop_trace = {
+                'status': run.status,
+                'origin': run.origin,   # agent=模型自主完成，fallback=证据兜底合成
+                'limitation': run.limitation,
+                'queries': run.queries,
+                'audit': run.audit,
+                'steps': [{'index': s.index, 'action': s.action, 'args': s.args,
+                           'reason': s.reason, 'elapsed_ms': s.elapsed_ms,
+                           'degraded': s.degraded} for s in run.steps],
+            }
+            evidence = run.evidence or evidence
+            if run.status == 'completed' and run.answer:
+                mode = 'agent'
+                # 结论统一成 claims 结构，前端不用改
+                refs = run.steps[-1].args.get('refs') or []
+                by_ref = {f'P{i}': e for i, e in enumerate(run.evidence, 1)}
+                claims = [{'text': run.answer, 'quote': (by_ref.get(str(r).upper()) or {}).get('text', ''),
+                           'source_id': (by_ref.get(str(r).upper()) or {}).get('id', '')}
+                          for r in (refs or ['P1'])]
+            elif run.status == 'no_answer':
+                mode = 'agent_no_answer'
+                warnings.append(run.limitation or '在已检查的材料里未找到。')
+            elif run.status == 'budget_exhausted':
+                mode = 'agent_budget'
+                warnings.append(run.limitation or '已达到本次任务的检索预算，以下是已找到的证据。')
+            else:
+                warnings.append(run.limitation or '决策循环未完成，请重试。')
+        elif len(ids) == 1 and (indices := requested_adam_betas(question)):
             claims, sources, warnings = adam_beta_evidence(ids[0], indices)
             evidence = list({item['id']: item for item in sources + evidence}.values())
             mode = 'source_extracted' if claims else 'evidence_only'
             update(task_id, event={'step': 'validate', 'message': f'从训练原文核对到 {len(claims)} 项 Adam β 参数。',
                                    'tool': 'extract_adam_betas'})
-        elif enabled and evidence:
-            token = qa_deadline.set(monotonic() + QA_MODEL_BUDGET)
-            try:
-                claims, evidence, validation = answer_with_model(task_id, question, ids, evidence, warnings)
-            finally:
-                qa_deadline.reset(token)
-            mode = 'model_assisted' if claims else 'evidence_only'
         elif not enabled:
+            # 没有模型时退化为证据检索模式：只展示原文候选，不生成结论。
+            evidence = collect_evidence(question, ids)
+            update(task_id, event={'step': 'retrieve', 'tool': 'search_evidence',
+                                   'message': f'BM25检索返回{len(evidence)}条原文候选。'})
             warnings.append('尚未启用大模型：当前只展示原文检索候选，不生成问答结论。')
-        if not evidence:
+        if not evidence and not enabled:
             warnings.append('未找到匹配证据，请换用英文关键词或等待文献解析完成。')
         result = {'mode': mode, 'claims': claims,
                   'evidence': evidence, 'warnings': list(dict.fromkeys(warnings))}
         if validation is not None:
             result['validation'] = validation
+        if loop_trace is not None:
+            result['trace'] = loop_trace
         update(task_id, status='completed', result=result,
                event={'step': 'complete', 'message': '结果已保存，可点击来源查看PDF页面。', 'tool': 'save_result'})
     except Exception:

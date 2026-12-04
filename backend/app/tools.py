@@ -1,0 +1,347 @@
+"""把现有能力包成模型可选的工具。
+
+每个工具三件套：`when`（什么时候该用）、`args`（参数说明）、`run`（执行）。
+`when` 是给模型看的，不是给自己看的——它决定了模型会不会在正确的时机选这个工具。
+
+返回值约定：`{'evidence': [...], 'degraded': '可选，失败降级说明'}`
+evidence 每条至少含 page / text / section，能定位到原文。
+"""
+import json
+import re
+
+from .compare_plan import FIELDS
+from .comparison import find_cells
+from .db import connect
+from .retrieval import retrieve
+
+
+def _row_to_evidence(row, score=None):
+    return {
+        'id': row['id'], 'document_id': row['document_id'], 'page': row['page'],
+        'text': row['text'], 'section': row['section'], 'kind': row['kind'],
+        'block_id': row['block_id'], 'title': row['title'],
+        'bbox': json.loads(row['bbox']) if isinstance(row['bbox'], str) else row['bbox'],
+        'score': score,
+        'file_url': f"/api/documents/{row['document_id']}/file#page={row['page']}",
+    }
+
+
+def _clean_ids(value, fallback):
+    """模型常把 document_ids 传成 None / '' / [] / 半截字符串，统一按缺省处理。
+
+    实测 DeepSeek 会写 `"document_ids":` 后留空，如果不挡，检索范围会变空、
+    只返回零散结果，看起来像"检索能力差"，实际是参数被污染。
+    """
+    if value is None or value == '':
+        return list(fallback)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return list(fallback)
+    ids = [str(v).strip() for v in value if str(v).strip()]
+    valid = [v for v in ids if v in fallback] if fallback else ids
+    return valid or list(fallback)
+
+
+def _resolve_doc(value, fallback):
+    """把模型传的 document_id 归一。
+
+    实测模型会把证据编号（P1）或论文序号（D1）当 document_id 传进来，
+    这样每次都会"查不到"，看着像系统坏了，其实是参数域没对齐。
+    """
+    text = str(value or '').strip()
+    if not text:
+        return fallback[0] if fallback else ''
+    if text in fallback:
+        return text
+    # D1 / P1 / 1 这类序号，映射到第 n 篇
+    digits = ''.join(ch for ch in text if ch.isdigit())
+    if digits and text[0].upper() in ('D', 'P') and len(text) <= 3:
+        index = int(digits) - 1
+        if 0 <= index < len(fallback):
+            return fallback[index]
+    return fallback[0] if fallback else text
+
+
+def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, question: str = ''):
+    """构造工具集。document_ids 为空时只保留检索类工具。"""
+    doc_ids = list(document_ids)
+
+    def search_evidence(args):
+        query = str(args.get('query') or '').strip()
+        if not query:
+            return {'degraded': '缺少 query 参数', 'evidence': []}
+        ids = _clean_ids(args.get('document_ids'), doc_ids)
+        limit = int(args.get('limit') or 6)
+        if len(ids) <= 1:
+            hits = retrieve(query, ids, limit=limit)
+            return {'evidence': [_row_to_evidence(h) for h in hits]}
+        # 多篇论文时按篇均衡取，否则长论文会挤掉短论文的全部命中。
+        # 实测：同时搜 BERT 和 Transformer，"training hardware" 曾得到 5:1 的分布，
+        # 模型因此拿不到 Transformer 的硬件信息，只能承认无话可说。
+        per_paper = max(2, limit // len(ids) + 1)
+        merged, seen = [], set()
+        for doc_id in ids:
+            for hit in retrieve(query, [doc_id], limit=per_paper):
+                if hit['id'] in seen:
+                    continue
+                seen.add(hit['id'])
+                merged.append(_row_to_evidence(hit))
+        # 按论文轮转排序，避免同一篇的证据连续堆积、把另一篇挤到后面
+        buckets = {}
+        for item in merged:
+            buckets.setdefault(item['document_id'], []).append(item)
+        ordered = []
+        while any(buckets.values()):
+            for doc_id in ids:
+                if buckets.get(doc_id):
+                    ordered.append(buckets[doc_id].pop(0))
+        return {'evidence': ordered[:limit + len(ids)]}
+
+    def read_section(args):
+        """按章节读全文。检索片段不连续时用它看完整上下文。
+
+        决策：默认返回整节（最多 20000 字符），而不是固定 12 块。
+        实测 BERT 的 A.2 节有 20 多块，固定 LIMIT 12 会让模型每次都只看到开头，
+        于是反复读同一节、始终拿不到硬件那句，最后误判"没有"。
+        """
+        section = str(args.get('section') or '').strip()
+        doc_id = _resolve_doc(args.get('document_id'), doc_ids)
+        if not section or not doc_id:
+            return {'degraded': '缺少 section 或 document_id', 'evidence': []}
+        keyword = str(args.get('contains') or '').strip().lower()
+        with connect() as con:
+            rows = con.execute(
+                '''SELECT b.*, d.title, p.source, d.id AS doc_id FROM blocks b
+                   JOIN documents d ON d.id=b.document_id
+                   LEFT JOIN pages p ON p.document_id=b.document_id AND p.page=b.page
+                   WHERE b.document_id=? AND b.section=? AND b.kind IN ('paragraph','list','table','caption','formula')
+                   ORDER BY b.page, b.seq LIMIT 200''', (doc_id, section)).fetchall()
+        evidence = [{'id': r['id'], 'document_id': doc_id, 'page': r['page'], 'text': r['text'] or '',
+                     'section': r['section'], 'kind': r['kind'], 'block_id': r['id'],
+                     'title': r['title'], 'bbox': json.loads(r['bbox']),
+                     'file_url': f"/api/documents/{doc_id}/file#page={r['page']}"} for r in rows if (r['text'] or r['html'])]
+        if not evidence:
+            return {'degraded': f'第 {section} 节没有可读内容', 'evidence': []}
+        if keyword:
+            # 模型说"这节里应该有 GPU"，就把它关心的段落排到最前面，避免被前面的长文淹没
+            hits = [e for e in evidence if keyword in (e['text'] or '').lower()]
+            if hits:
+                evidence = hits + [e for e in evidence if e not in hits]
+            else:
+                return {'degraded': f'第 {section} 节里没有出现「{keyword}」', 'evidence': evidence[:6]}
+        return {'evidence': evidence[:60]}
+
+    def extract_table(args):
+        """抽表格的结构化内容。参数值、设备数量通常在表里。
+
+        决策：指定页码查不到时，退回全篇表格并说明。
+        实测：模型会凭印象给页码（如"表 6 在第 9 页"），而论文的页码对不上，
+        直接返回 0 条会让它以为"没表格"、反复用同一页码重试直到预算耗尽。
+        """
+        doc_id = _resolve_doc(args.get('document_id'), doc_ids)
+        page = args.get('page')
+        sql = "SELECT b.*, d.title FROM blocks b JOIN documents d ON d.id=b.document_id WHERE b.document_id=? AND b.kind='table'"
+        params = [doc_id]
+        degraded = None
+        if page:
+            try:
+                params.append(int(page))
+            except (TypeError, ValueError):
+                params = [doc_id]
+        if page and params.__len__() > 1:
+            sql += ' AND b.page=?'
+        sql += ' ORDER BY b.page, b.seq LIMIT 8'
+        with connect() as con:
+            rows = con.execute(sql, params).fetchall()
+            if not rows and page:
+                # 页码没命中：退回全篇，并告诉模型每张表实际在第几页
+                rows = con.execute(
+                    "SELECT b.*, d.title FROM blocks b JOIN documents d ON d.id=b.document_id "
+                    "WHERE b.document_id=? AND b.kind='table' ORDER BY b.page, b.seq LIMIT 8",
+                    [doc_id]).fetchall()
+                pages = sorted({r['page'] for r in rows})
+                degraded = (f'第 {page} 页没有表格；表格实际在第 {pages} 页，以下是这些表'
+                            if pages else f'第 {page} 页没有表格，且本篇未解析出任何表格')
+        out = []
+        diagram_like = 0
+        for r in rows:
+            text = r['html'] or r['text'] or ''
+            # 识别"图被误判成表"：单元格里几乎没有成句英文，也没有数字，多为单个符号/字母
+            plain = ' '.join(re.sub(r'<[^>]+>', ' ', text).split())
+            words = re.findall(r'[A-Za-z]{3,}', plain)
+            # 判据看"多位数占比"而不是词数：Pythia 的图例是
+            # '0.60 0.58 Pythia 410M ...'——词少但数据密集，是真数据。
+            # 示意图则是 'E[CLS] E 1 ...' 这种，多位数几乎没有。
+            numbers = re.findall(r'\d{2,}', plain)
+            tokens = plain.split()
+            digit_ratio = len(numbers) / max(len(tokens), 1)
+            if not numbers or (len(words) < 8 and digit_ratio < 0.15):
+                diagram_like += 1
+            out.append({'id': r['id'], 'document_id': doc_id, 'page': r['page'], 'text': text,
+                        'section': r['section'], 'kind': 'table', 'block_id': r['id'],
+                        'title': r['title'], 'bbox': json.loads(r['bbox']),
+                        'file_url': f"/api/documents/{doc_id}/file#page={r['page']}"})
+        if not out:
+            # 全篇没有 table 块时，不要说"这页没有表"就完事——
+            # 实测 GPT-3 的模型规模表被解析成了普通段落，全篇 table 块数为 0，
+            # 模型会反复换页码重试直到预算耗尽。必须明确指出数据在段落里。
+            with connect() as con:
+                total = con.execute("SELECT count(*) c FROM blocks WHERE document_id=? AND kind='table'",
+                                    (doc_id,)).fetchone()['c']
+            if total == 0:
+                return {'degraded': '本篇没有解析出任何表格块；表格数据可能已被解析成普通段落，'
+                                    '请改用 search_evidence 检索具体数值（如 "nlayers dmodel nheads"）。',
+                        'evidence': []}
+            return {'degraded': f'没有找到表格（page={page}），本篇共有 {total} 个表格块', 'evidence': []}
+        if diagram_like == len(out):
+            note = (f'这一页的 {len(out)} 个"表格"看起来是架构示意图而不是数据表，'
+                    '里面没有可用的数值。请改用 search_evidence 找描述配置的文字段落。')
+            degraded = f'{degraded}；{note}' if degraded else note
+        return {'evidence': out, 'degraded': degraded}
+
+    def search_arxiv(args):
+        """在 arXiv 找论文；给了 fetch_id 就顺手下载入库，让模型能接着读正文。
+
+        决策：检索和入库合并成一个工具，而不是拆成两个。
+        理由：拆开后模型要记住"上一步拿到的编号"，实测它会丢掉；
+        而且"搜到但读不了"正是之前补库链路断掉的形态。
+        入库是慢操作（下载 + 解析），所以只在显式给 fetch_id 时才做。
+        """
+        query = str(args.get('query') or '').strip()
+        fetch_id = str(args.get('fetch_id') or '').strip()
+        if not arxiv_search:
+            return {'degraded': '未配置 arXiv 检索', 'evidence': []}
+        if fetch_id:
+            if not arxiv_fetch:
+                return {'degraded': '未配置 arXiv 下载能力', 'evidence': []}
+            try:
+                doc_id, title = arxiv_fetch(fetch_id)
+            except Exception as exc:  # noqa: BLE001
+                return {'degraded': f'arXiv:{fetch_id} 下载失败：{exc}', 'evidence': []}
+            # 入库后立刻用问题检索新论文，避免模型再花一步"猜关键词"
+            if doc_id not in doc_ids:
+                doc_ids.append(doc_id)
+            # 用"用户的问题"检索，而不是这次的 query——模型在 fetch 步骤往往填的是论文标题，
+            # 拿标题去检索新论文只能命中首页，拿问题才能命中"训练用了几个 TPU"那种段落。
+            hits = retrieve(question, [doc_id], limit=4) if question else []
+            return {'evidence': hits, 'degraded': None if hits else
+                    f'arXiv:{fetch_id}（{title}）已入库，但没检索到相关段落，可换关键词再查',
+                    'fetched': {'document_id': doc_id, 'title': title}}
+        try:
+            hits = arxiv_search(query) or []
+        except Exception as exc:  # noqa: BLE001
+            return {'degraded': f'arXiv 检索失败：{exc}', 'evidence': []}
+        if not hits:
+            # 降级：换关键词再试一次
+            try:
+                hits = arxiv_search(query.replace(' ', '+')) or []
+            except Exception:  # noqa: BLE001
+                hits = []
+        # id 放最前面：模型要把它原样填进 fetch_id，埋在句子末尾实测会被漏掉。
+        return {'evidence': [{'id': h.get('id', ''), 'document_id': '', 'page': 0,
+                              'text': (f"arxiv_id={h.get('id','')} | {h.get('title','')} | "
+                                       f"{(h.get('summary') or '')[:200]}"),
+                              'section': None, 'kind': 'arxiv', 'source': 'arxiv',
+                              'arxiv_id': h.get('id', '')} for h in hits[:3]],
+                'degraded': None if hits else
+                'arXiv 未找到相关论文；换更简短的英文关键词（2-3 个词通常比长句更准）'}
+
+
+    def compare_papers(args):
+        """结构化多篇对比：按字段逐项取证，返回表格而不是一段话。
+
+        为什么需要这个工具：决策循环产出的是自然语言，回答"哪篇用了多少 TPU"没问题，
+        但回答"按训练目标/硬件/步数逐项列出"就力不从心——它会把几项混成一段。
+        项目里本来就有 find_cells（11 个字段、逐篇逐字段取证、缺口显式标注），
+        之前只被旧的固定流水线使用，模型调不到。现在包成工具，由模型决定要不要用。
+        """
+        fields = [str(f).strip() for f in (args.get('fields') or []) if str(f).strip()]
+        available = sorted(FIELDS)
+        if not fields:
+            from .compare_plan import requested_fields, DEFAULT_FIELDS
+            fields = list(requested_fields(question) or DEFAULT_FIELDS)
+        unknown = [f for f in fields if f not in FIELDS]
+        if unknown:
+            return {'degraded': f'不支持的对比字段 {unknown}；可用字段：{available}', 'evidence': []}
+        ids = _clean_ids(args.get('document_ids'), doc_ids)
+        if len(ids) < 2:
+            return {'degraded': '对比至少需要两篇已入库论文（document_ids 给两个以上）', 'evidence': []}
+        with connect() as con:
+            rows = con.execute(
+                f"SELECT id,filename,title FROM documents WHERE id IN ({','.join('?' * len(ids))})",
+                ids).fetchall()
+        # 必须按调用方给的顺序重排：SQL IN 不保证返回顺序，而对比表的列顺序
+        # 决定了"哪个数据属于哪篇论文"。顺序一乱就是张冠李戴，
+        # 而且这种错误看不出异常——答案读起来通顺，只是归属反了。
+        by_id = {r['id']: dict(r) for r in rows}
+        papers = [by_id[i] for i in ids if i in by_id]
+        if len(papers) < 2:
+            return {'degraded': '指定的论文不足两篇，无法对比', 'evidence': []}
+        try:
+            # 变体解析必须带上：问"最大模型的总参数"时，不区分模型档位会把小模型也算进来。
+            # 这段逻辑本来只在旧流水线里，包装成工具时漏了会导致"能对比但对比错"。
+            from .comparison_facts import requested_parameter_variants
+            parameter_variants = requested_parameter_variants(question) if 'parameters' in fields else ()
+            cells, evidence = find_cells('agent', papers, fields, {}, parameter_variants)
+        except Exception as exc:  # noqa: BLE001
+            return {'degraded': f'对比取证失败：{exc}', 'evidence': []}
+        # 转成模型能读的紧凑文本：一行一个字段，缺失显式写"未找到"
+        titles = {p['id']: (p['title'] or p['filename'])[:40] for p in papers}
+        lines = []
+        for row in cells:
+            parts = []
+            for cell in row['cells']:
+                name = titles[cell['document_id']]
+                # 结构是 source_id + quote，不是 excerpts 列表（踩过一次）
+                quote = (cell.get('quote') or '').strip()
+                if cell['status'] == 'verified_excerpt' and quote:
+                    parts.append(f'{name}: {quote[:130]}')
+                elif cell['status'] == 'missing' or not quote:
+                    parts.append(f'{name}: 未找到')
+                else:
+                    parts.append(f"{name}: 仅候选（{cell['status']}）")
+            lines.append(f"[{row['key']}] " + ' || '.join(parts))
+        ev = [{'id': e.get('id', ''), 'document_id': e.get('document_id'), 'page': e.get('page'),
+               'section': e.get('section'), 'text': e.get('text') or e.get('quote') or '',
+               'kind': 'comparison_table', 'source': 'comparison'}
+              for e in evidence.values()] if isinstance(evidence, dict) else list(evidence or [])
+        summary = '\n'.join(lines) or '没有取到任何字段'
+        return {'evidence': ev + [{ 'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
+                                    'kind': 'comparison_summary', 'source': 'comparison',
+                                    'text': '结构化对比结果：\n' + summary}],
+                'degraded': None if lines else '没有任何字段取到证据'}
+
+    return {
+        'search_evidence': {
+            'when': '在已入库论文中检索原文片段（最常用，找证据从它开始）',
+            'args': {'query': '英文关键词', 'document_ids': '可选，限定论文'},
+            'run': search_evidence,
+        },
+        'read_section': {
+            'when': ('读取某篇论文某一节的完整内容（检索片段被截断、需要上下文时用）。'
+                     '可选 contains 参数：填你在找的关键词，命中的段落会排到最前。'),
+            'args': {'section': '章节编号如 5.2', 'document_id': '论文 id', 'contains': '可选，要找的关键词'},
+            'run': read_section,
+        },
+        'extract_table': {
+            'when': '抽取表格（参数值、设备数量、分数通常在表里）',
+            'args': {'page': '页码，可选', 'document_id': '论文 id'},
+            'run': extract_table,
+        },
+        'compare_papers': {
+            'when': ('需要把多篇论文按同一组字段逐项列出时用它（例如"比较训练目标/硬件/步数"）。'
+                     '它返回结构化表格，缺项会写"未找到"。单篇问答不要用它。'),
+            'args': {'document_ids': '要对比的论文 id，至少两个',
+                     'fields': f'字段列表，可选：{sorted(FIELDS)}'},
+            'run': compare_papers,
+        },
+        'search_arxiv': {
+            'when': ('库里缺论文时先去 arXiv 找（只填 query）。找到后若要读它的正文，'
+                     '再调用一次并填 fetch_id——系统会下载、解析入库，然后直接返回该论文的相关段落。'
+                     '不要用已入库论文的正文来回答这一步。'),
+            'args': {'query': '英文检索词',
+                     'fetch_id': '可选，arXiv 编号如 1810.04805，填了就会下载入库并检索正文'},
+            'run': search_arxiv,
+        },
+    }

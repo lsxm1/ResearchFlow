@@ -49,6 +49,22 @@ def init_db():
             page INTEGER NOT NULL, text TEXT NOT NULL, bbox TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS chunks_document ON chunks(document_id);
+        -- 结构层：每页拆分出的有类型块（标题/正文/公式/表格/参考文献等）。
+        -- 见 docs/契约.md。kind=title 时 level 为 0，标题树靠 path 表达层级。
+        CREATE TABLE IF NOT EXISTS blocks (
+            id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page INTEGER NOT NULL, seq INTEGER NOT NULL,
+            kind TEXT NOT NULL, text TEXT, html TEXT, latex TEXT,
+            level INTEGER, section TEXT, path TEXT NOT NULL DEFAULT '[]',
+            column_no INTEGER NOT NULL DEFAULT -1,
+            bbox TEXT NOT NULL, font_size REAL NOT NULL DEFAULT 0,
+            is_bold INTEGER NOT NULL DEFAULT 0,
+            ref_markers TEXT NOT NULL DEFAULT '[]', ref_target INTEGER,
+            ocr INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS blocks_document_page ON blocks(document_id, page, seq);
+        CREATE INDEX IF NOT EXISTS blocks_section ON blocks(document_id, section);
         CREATE TABLE IF NOT EXISTS table_anchors (
             id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
             page INTEGER NOT NULL, bbox TEXT NOT NULL
@@ -75,6 +91,12 @@ def init_db():
         columns = {column['name'] for column in con.execute('PRAGMA table_info(pages)')}
         if 'source' not in columns:
             con.execute("ALTER TABLE pages ADD COLUMN source TEXT NOT NULL DEFAULT 'native'")
+        # 旧库的 chunks 没有结构关联列。旧数据留空即可，检索按无结构路径降级。
+        columns = {column['name'] for column in con.execute('PRAGMA table_info(chunks)')}
+        if 'block_id' not in columns:
+            con.execute('ALTER TABLE chunks ADD COLUMN block_id TEXT')
+            con.execute('ALTER TABLE chunks ADD COLUMN section TEXT')
+            con.execute('ALTER TABLE chunks ADD COLUMN kind TEXT')
         columns = {column['name'] for column in con.execute('PRAGMA table_info(translations)')}
         if columns and 'language' not in columns:
             con.execute('ALTER TABLE translations RENAME TO translations_legacy')

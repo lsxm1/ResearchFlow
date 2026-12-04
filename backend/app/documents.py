@@ -8,6 +8,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pymupdf
+from . import structure
 from .config import TESSDATA, UPLOADS
 from .db import connect
 
@@ -127,6 +128,7 @@ def parse_document(doc_id: str):
                 return
             con.execute("UPDATE documents SET status='parsing', error=NULL, processed_pages=0, text_pages=0, ocr_pages=0 WHERE id=?", (doc_id,))
             con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
+            con.execute('DELETE FROM blocks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM pages WHERE document_id=?', (doc_id,))
         signature = set()
         text_pages = 0
@@ -159,7 +161,9 @@ def parse_document(doc_id: str):
                         # Bound context length. Each split retains the original source block box.
                         for start in range(0, len(block[4]), 1100):
                             chunk_id = f'{doc_id}:{index+1}:{b_index}:{start}'
-                            con.execute('INSERT INTO chunks VALUES (?,?,?,?,?)',
+                            # 结构字段（block_id/section/kind）由 build_structure 回填；
+                            # 这里显式写列名，避免以后加列再次破坏插入。
+                            con.execute('INSERT INTO chunks(id,document_id,page,text,bbox) VALUES (?,?,?,?,?)',
                                         (chunk_id, doc_id, index+1, block[4][start:start+1400], json.dumps(list(block[:4]))))
                     con.execute('UPDATE documents SET processed_pages=?, text_pages=?, ocr_pages=? WHERE id=?', (index+1, text_pages, ocr_pages, doc_id))
                     if index == 0:
@@ -179,12 +183,57 @@ def parse_document(doc_id: str):
             with connect() as con:
                 con.execute('UPDATE documents SET status=?, signature=? WHERE id=?',
                             (status, json.dumps(sorted(signature)), doc_id))
+        build_structure(doc_id)
     except Exception as exc:
         log.exception('PDF extraction failed for %s', doc_id)
         # Do not expose server filesystem paths or internal tracebacks to the browser.
         message = str(exc) if isinstance(exc, ValueError) else 'PDF解析失败，请检查文件是否损坏。'
         with connect() as con:
             con.execute("UPDATE documents SET status='failed', error=? WHERE id=?", (message, doc_id))
+
+
+def build_structure(doc_id: str):
+    """解析完成后重建版面结构并写 blocks 表，同时补齐 chunks 的 block_id/section。
+
+    决策：结构是决策循环的输入（模型得知道"这段来自 5.2 节"才可能决定去 5.2 节看），
+    但它不是主流程的必需品。所以这里单独一步、失败只记日志，不把整个解析判为失败。
+    """
+    try:
+        with pymupdf.open(UPLOADS / f'{doc_id}.pdf') as pdf:
+            blocks, base_size = structure.build_document_blocks(pdf)
+        if not blocks:
+            return 0
+        # 每个块切成 ≤1100 字符的检索段，段 id 用 block_id#k 回溯到结构块
+        with connect() as con:
+            con.execute('DELETE FROM blocks WHERE document_id=?', (doc_id,))
+            con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
+            for block in blocks:
+                block_id = f"{doc_id}:{block['page']}:{block['seq']}"
+                con.execute(
+                    '''INSERT INTO blocks(id,document_id,page,seq,kind,text,html,latex,level,section,path,
+                                         column_no,bbox,font_size,is_bold,ref_markers,ref_target,ocr)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (block_id, doc_id, block['page'], block['seq'], block['kind'], block['text'],
+                     block.get('html'), block.get('latex'), block.get('level'), block.get('section'),
+                     json.dumps(block.get('path') or [], ensure_ascii=False),
+                     block.get('column', -1), json.dumps(block.get('bbox') or []),
+                     block.get('font_size', 0.0), int(bool(block.get('is_bold'))),
+                     json.dumps(block.get('ref_markers') or []), block.get('ref_target'),
+                     int(bool(block.get('ocr')))))
+                text = block.get('text') or ''
+                if block['kind'] in ('formula', 'figure') or not text.strip():
+                    continue
+                for k, start in enumerate(range(0, len(text), 1100)):
+                    con.execute('INSERT OR REPLACE INTO chunks(id,document_id,page,text,bbox,block_id,section,kind) '
+                                'VALUES (?,?,?,?,?,?,?,?)',
+                                (f'{block_id}#{k}', doc_id, block['page'], text[start:start + 1100],
+                                 json.dumps(block.get('bbox') or []), block_id,
+                                 block.get('section'), block['kind']))
+        log.info('Structure built for %s: %s blocks', doc_id, len(blocks))
+        return len(blocks)
+    except Exception:  # noqa: BLE001 - 结构重建失败不能让整篇文献不可用
+        log.warning('Structure rebuild failed for %s', doc_id, exc_info=True)
+        return 0
 
 
 def body_similarity(a, b):

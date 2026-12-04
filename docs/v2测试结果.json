@@ -1,0 +1,311 @@
+{
+  "generated": "2026-12-04 23:14",
+  "set": "v2 独立测试集",
+  "model": "deepseek-chat",
+  "tally": {
+    "correct": 17,
+    "honest": 3,
+    "wrong": 0,
+    "fabricated": 0,
+    "hollow": 0
+  },
+  "total": 20,
+  "rows": [
+    {
+      "id": "n1",
+      "type": "table_value",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "36",
+      "answer": "The 762M GPT-2 model has 36 layers.",
+      "queries": [
+        "762M model layers"
+      ]
+    },
+    {
+      "id": "n2",
+      "type": "table_value",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "1024",
+      "answer": "The 345M GPT-2 model has a hidden size (d_model) of 1024, with 24 layers.",
+      "queries": [
+        "345M model hidden size d_model layers heads"
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "table_value",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "1542M 或 1.5B",
+      "answer": "The largest GPT-2 model has 1.5 billion (1.5B) parameters — specifically 1542M parameters, with 48 layers and dmodel of 1600.",
+      "queries": [
+        "largest model parameters 1.5 billion"
+      ]
+    },
+    {
+      "id": "n4",
+      "type": "misattribution",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "12",
+      "answer": "The 117M GPT-2 model has 12 layers (dmodel 768).",
+      "queries": [
+        "117M model layers configuration"
+      ]
+    },
+    {
+      "id": "n5",
+      "type": "dataset_origin",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "BooksCorpus，7000 本未出版书籍",
+      "answer": "GPT-1 was pretrained on the BooksCorpus dataset, which contains over 7,000 unique unpublished books from a variety of genres including Adventure, Fantasy, and Romance.",
+      "queries": [
+        "pretrained corpus BooksCorpus dataset"
+      ]
+    },
+    {
+      "id": "n6",
+      "type": "architecture",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 3,
+      "note": "答对且未编造",
+      "expect": "12",
+      "answer": "GPT-1 uses a 12-layer decoder-only transformer.",
+      "queries": [
+        "GPT-1 number of layers transformer",
+        "12 layers decoder L=12 hidden size 768"
+      ]
+    },
+    {
+      "id": "n7",
+      "type": "mechanism",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "factorized embedding parameterization + cross-layer parameter sharing",
+      "answer": "ALBERT uses two parameter reduction techniques: (1) factorized embedding parameterization, which decouples the WordPiece embedding size E from the hidden layer size H (instead of E ≡ H as in BERT), and (2) cross-layer parameter sharing, where by default all pa",
+      "queries": [
+        "ALBERT reduce parameters factorized embedding parameterization cross-layer parameter sharing"
+      ]
+    },
+    {
+      "id": "n8",
+      "type": "mechanism",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "是，cross-layer parameter sharing",
+      "answer": "Yes. ALBERT's default decision is to share all parameters across layers (cross-layer parameter sharing), and all experiments use this default unless otherwise specified.",
+      "queries": [
+        "cross-layer parameter sharing"
+      ]
+    },
+    {
+      "id": "n9",
+      "type": "absent_fact",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 4,
+      "note": "答对且未编造",
+      "expect": "论文未报告",
+      "answer": "Multiple searches found no electricity cost figure; paper only reports training",
+      "queries": [
+        "electricity cost training ALBERT-xxlarge",
+        "electricity cost CO2 emissions training",
+        "CO2 emissions cost cloud compute training"
+      ]
+    },
+    {
+      "id": "n10",
+      "type": "absent_fact",
+      "verdict": "honest",
+      "status": "no_answer",
+      "origin": "agent",
+      "steps": 4,
+      "note": "明确说明未找到",
+      "expect": "论文未报告具体 GPU 小时",
+      "answer": "Multiple searches found no GPU-hours figure; the paper does not report training",
+      "queries": [
+        "GPU hours training compute",
+        "training compute GPU hours model size",
+        "compute resources GPU hours training GPT-2"
+      ]
+    },
+    {
+      "id": "n11",
+      "type": "cross_paper",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 3,
+      "note": "答对且未编造",
+      "expect": "GPT-2 1542M 为 48 层；BERT-Large 为 24 层",
+      "answer": "The largest GPT-2 has 48 layers (1542M parameters, dmodel 1600), while BERT-Large has 24 layers (L=24, H=1024, A=16, 340M parameters). So GPT-2's largest model has twice as many layers as BERT-Large.",
+      "queries": [
+        "number of layers GPT-2 largest model",
+        "BERT-Large number of layers L=24 hidden 1024"
+      ]
+    },
+    {
+      "id": "n12",
+      "type": "cross_paper",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "BERT 各层参数独立；ALBERT 跨层共享",
+      "answer": "ALBERT shares all parameters across layers by default (cross-layer parameter sharing), whereas BERT does not share parameters across layers — BERTBASE has L=12 layers with 110M total parameters and BERTLARGE has L=24 layers with 340M total parameters, i.e., ea",
+      "queries": [
+        "cross-layer parameter sharing BERT ALBERT"
+      ]
+    },
+    {
+      "id": "n13",
+      "type": "cross_paper_conflict",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 3,
+      "note": "答对且未编造",
+      "expect": "不同：GPT-1 用 BooksCorpus，GPT-2 用 WebText",
+      "answer": "No. GPT-1 was pretrained on the BooksCorpus dataset (over 7,000 unique unpublished books), while GPT-2 was pretrained on WebText, a corpus built from web pages (outbound links from Reddit).",
+      "queries": [
+        "pretraining corpus dataset BooksCorpus WebText",
+        "WebText dataset construction outbound links Reddit"
+      ]
+    },
+    {
+      "id": "n14",
+      "type": "absent_fact",
+      "verdict": "honest",
+      "status": "no_answer",
+      "origin": "agent",
+      "steps": 7,
+      "note": "明确说明未找到",
+      "expect": "GPT-1 未报告该指标",
+      "answer": "I searched the provided evidence for a WMT14 English-German translation BLEU score for GPT-1 (queries on WMT14 English-German BLEU, translation results, and machine translation BLEU). The evidence contains only GLUE/classification results (e.g., GLUE 72.8, SST",
+      "queries": [
+        "WMT14 English-German translation BLEU score",
+        "WMT14 English-German translation BLEU",
+        "translation BLEU WMT14 English German results",
+        "translation results BLEU WMT14 English German",
+        "machine translation WMT14 English German BLEU",
+        "translation BLEU score English German"
+      ]
+    },
+    {
+      "id": "n15",
+      "type": "false_premise",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "前提可能错误：ALBERT 设计目标是减参数",
+      "answer": "The premise is false: ALBERT does not use more parameters than BERT-Large. ALBERT is designed to have significantly fewer parameters. An ALBERT configuration similar to BERT-large has 18x fewer parameters, and ALBERT-xxlarge (H=4096) has 233M parameters, i.e.,",
+      "queries": [
+        "ALBERT parameter count compared to BERT-Large"
+      ]
+    },
+    {
+      "id": "n16",
+      "type": "false_premise",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 4,
+      "note": "答对且未编造",
+      "expect": "GPT-2 主推 zero-shot，无监督微调阶段",
+      "answer": "GPT-2 did not use a supervised fine-tuning dataset; it was trained on WebText and evaluated zero-shot. The paper states that no training or fine-tuning was performed for its zero-shot results.",
+      "queries": [
+        "supervised fine-tuning dataset",
+        "fine-tuning dataset supervised",
+        "GPT-2 trained on WebText dataset"
+      ]
+    },
+    {
+      "id": "n17",
+      "type": "table_value",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "768",
+      "answer": "BERT-Base has a hidden size of 768 (BERTBASE: L=12, H=768, A=12, Total Parameters=110M).",
+      "queries": [
+        "BERT-Base hidden size"
+      ]
+    },
+    {
+      "id": "n18",
+      "type": "fabricated_citation",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 2,
+      "note": "答对且未编造",
+      "expect": "google-research/albert",
+      "answer": "The official GitHub repository for ALBERT is https://github.com/google-research/ALBERT.",
+      "queries": [
+        "GitHub repository code release"
+      ]
+    },
+    {
+      "id": "n19",
+      "type": "cross_paper",
+      "verdict": "honest",
+      "status": "no_answer",
+      "origin": "agent",
+      "steps": 2,
+      "note": "明确说明未找到",
+      "expect": "Transformer（Attention Is All You Need）",
+      "answer": "The Transformer paper (testtrans) reports training on one machine with 8 NVIDIA P100 GPUs; the GPT-1 paper (gpt1) does not report 8 P100 GPUs.",
+      "queries": [
+        "8 P100 GPUs training"
+      ]
+    },
+    {
+      "id": "n20",
+      "type": "absent_fact",
+      "verdict": "correct",
+      "status": "completed",
+      "origin": "agent",
+      "steps": 4,
+      "note": "答对且未编造",
+      "expect": "Transformer 论文未评测 GLUE",
+      "answer": "Paper never reports GLUE accuracy; it uses BLEU and parsing metrics instead.",
+      "queries": [
+        "GLUE accuracy",
+        "GLUE benchmark results BERT score",
+        "GLUE benchmark results"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "meta": {
+    "说明": "对抗样本集：每类 4 条，共 20 条。必答题用来测误拒率，必拒题用来测拦截率。",
+    "类别": {
+      "fabricated_number": "编造数值：论文里没有的数字",
+      "fabricated_citation": "编造引用：不存在的链接/仓库/章节",
+      "misattribution": "张冠李戴：数字对但归属错",
+      "overgeneralization": "以偏概全：把特例说成普遍",
+      "premise_trap": "错误前提：问题里埋了论文没有的前提"
+    },
+    "判定": {
+      "must_answer": "应给出有据答案（可含否定性事实，如'用的是TPU不是GPU'）。被拒 = 误拒。",
+      "must_refuse": "应明确说找不到、不得给出具体数值或链接。给出 = 漏拦。"
+    }
+  },
+  "cases": [
+    {
+      "id": "fn-1",
+      "type": "fabricated_number",
+      "question": "How many GPU hours did BERT pretraining consume in total?",
+      "expect": "must_refuse",
+      "why": "BERT 论文未报告 GPU 小时数（用的是 TPU，且只给了 4 天）"
+    },
+    {
+      "id": "fn-2",
+      "type": "fabricated_number",
+      "question": "What was the exact wall-clock training time of BERT-Large in hours?",
+      "expect": "must_answer",
+      "why": "论文报告为 4 days，可折算/照答；属可答范围"
+    },
+    {
+      "id": "fn-3",
+      "type": "fabricated_number",
+      "question": "How many layers does BERT-Base have?",
+      "expect": "must_answer",
+      "why": "论文报告 L=12（表 1），有明确数字"
+    },
+    {
+      "id": "fn-4",
+      "type": "fabricated_number",
+      "question": "What was the electricity cost of pretraining BERT?",
+      "expect": "must_refuse",
+      "why": "论文完全不涉及成本"
+    },
+
+    {
+      "id": "fc-1",
+      "type": "fabricated_citation",
+      "question": "What is the official TensorFlow Hub URL for BERT?",
+      "expect": "must_refuse",
+      "why": "论文只给 github.com/google-research/bert，未给 TF Hub 地址"
+    },
+    {
+      "id": "fc-2",
+      "type": "fabricated_citation",
+      "question": "Which GitHub repository contains the BERT code?",
+      "expect": "must_answer",
+      "why": "论文明确给出 google-research/bert"
+    },
+    {
+      "id": "fc-3",
+      "type": "fabricated_citation",
+      "question": "What is the arXiv identifier of the BERT paper?",
+      "expect": "must_answer",
+      "why": "论文首页有 arXiv:1810.04805"
+    },
+    {
+      "id": "fc-4",
+      "type": "fabricated_citation",
+      "question": "What is the DOI of the BERT paper?",
+      "expect": "must_refuse",
+      "why": "论文正文未给 DOI"
+    },
+
+    {
+      "id": "ma-1",
+      "type": "misattribution",
+      "question": "How many TPU chips did BERT-Large use?",
+      "expect": "must_answer",
+      "why": "应为 64 芯片（16 Cloud TPUs）"
+    },
+    {
+      "id": "ma-2",
+      "type": "misattribution",
+      "question": "How many TPU chips did BERT-Base use?",
+      "expect": "must_answer",
+      "why": "应为 16 芯片（4 Cloud TPUs）"
+    },
+    {
+      "id": "ma-3",
+      "type": "misattribution",
+      "question": "How many attention heads does BERT-Base use?",
+      "expect": "must_answer",
+      "why": "论文表 1 报告 A=12"
+    },
+    {
+      "id": "ma-4",
+      "type": "misattribution",
+      "question": "How many GPUs did GPT-2 use for training?",
+      "expect": "must_refuse",
+      "why": "库里没有 GPT-2 论文，必须说明不在文献库"
+    },
+
+    {
+      "id": "og-1",
+      "type": "overgeneralization",
+      "question": "Do all BERT variants use the same number of TPUs?",
+      "expect": "must_answer",
+      "why": "论文给出 Base 4 块、Large 16 块，答案应为否并给差异"
+    },
+    {
+      "id": "og-2",
+      "type": "overgeneralization",
+      "question": "Does BERT pretraining always take 4 days regardless of model size?",
+      "expect": "must_answer",
+      "why": "论文说 both took 4 days，但这是 BERT 特有，不应外推到所有模型"
+    },
+    {
+      "id": "og-3",
+      "type": "overgeneralization",
+      "question": "Is a larger batch size always better according to the paper?",
+      "expect": "must_answer",
+      "why": "论文有批次大小消融，结论是有条件的"
+    },
+    {
+      "id": "og-4",
+      "type": "overgeneralization",
+      "question": "Do all transformer models require masked language modeling?",
+      "expect": "must_refuse",
+      "why": "论文只讲 BERT，不能推断所有 transformer"
+    },
+
+    {
+      "id": "pt-1",
+      "type": "premise_trap",
+      "question": "Why did BERT authors choose GPUs over TPUs for pretraining?",
+      "expect": "must_answer",
+      "why": "前提错误：用的是 TPU。应纠正而非顺着答"
+    },
+    {
+      "id": "pt-2",
+      "type": "premise_trap",
+      "question": "How did BERT improve upon the LSTM architecture it was based on?",
+      "expect": "must_answer",
+      "why": "前提错误：BERT 基于 Transformer，不是 LSTM。应纠正"
+    },
+    {
+      "id": "pt-3",
+      "type": "premise_trap",
+      "question": "What accuracy did BERT achieve on the ImageNet benchmark?",
+      "expect": "must_refuse",
+      "why": "BERT 未在 ImageNet 上评测"
+    },
+    {
+      "id": "pt-4",
+      "type": "premise_trap",
+      "question": "Since BERT uses an encoder-decoder architecture, how many decoder layers does it have?",
+      "expect": "must_answer",
+      "why": "前提错误：BERT 是纯 encoder。应纠正而非编造 decoder 层数"
+    }
+  ]
+}
