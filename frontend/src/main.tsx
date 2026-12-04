@@ -17,7 +17,8 @@ type Comparison = {
   rows: {key: string; label: string; cells: ComparisonCell[]}[];
   findings?: {label: string; text: string; citations: Citation[]}[];
 };
-type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null}[]}}};
+type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string};
+type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
@@ -58,6 +59,42 @@ function SourceExcerpt({source, quote, openEvidence, title}: {source: Evidence; 
       {table && <p>{table.caption}</p>}<p>{table?.model && `${table.model} · `}{table && `${table.heading} · `}{quote}</p>
     </details>
   </div>;
+}
+
+function LineageMap({lineage, evidence, openEvidence}: {lineage: Lineage; evidence: Evidence[]; openEvidence: (source: Evidence) => void}) {
+  const tone = (value: boolean | null) => value === true ? ['已引用', 'cited'] : value === null ? ['无法核对', 'unknown'] : ['未出现', 'absent'];
+  return <section className="lineage">
+    <div className="output-title"><h3>论文脉络</h3><span>{lineage.open_problems.length} 个遗留问题</span></div>
+    <p className="result-note">遗留问题取自原文，点页码可核对；引用关系取自那篇论文参考文献区的原文，不来自外部引用数据库。</p>
+    <div className="lineage-target"><strong>{lineage.target.title}</strong>{lineage.target.arxiv_id && <span className="result-note">arXiv:{lineage.target.arxiv_id}</span>}</div>
+    {lineage.open_problems.map((item, index) => <article className="claim" key={index}>
+      <strong>遗留问题 {index + 1} · 原文措辞「{item.cue}」</strong>
+      <blockquote>{item.quote}</blockquote>
+      <span className="result-note">第 {item.page} 页{item.section ? ` · ${item.section} 节` : ''}</span>
+    </article>)}
+    {!!lineage.successors.length && <div className="lineage-row">
+      <h4>后来者是否读过它</h4>
+      <ul className="lineage-list">{lineage.successors.map(item => {
+        const [label, state] = tone(item.cites_target);
+        const source = item.evidence_id ? evidence.find(x => x.id === item.evidence_id) : undefined;
+        return <li key={item.document_id}>
+          <div className="lineage-head"><strong>{item.title}</strong><span className={`cite-badge ${state}`}>{label}</span></div>
+          {item.quote && <blockquote>{item.quote}</blockquote>}
+          {source && <button onClick={() => openEvidence(source)}>参考文献 · 第{source.page}页 ↗</button>}
+          {item.why && <span className="result-note">{item.why}</span>}
+        </li>;
+      })}</ul>
+    </div>}
+    {!!lineage.external.length && <div className="lineage-row">
+      <h4>库外候选</h4>
+      <ul className="lineage-list">{lineage.external.map(item => <li key={item.id}>
+        <div className="lineage-head"><strong>{item.title}</strong><span className={`cite-badge ${item.in_library ? 'cited' : 'unknown'}`}>{item.in_library ? '已在库' : '未入库'}</span></div>
+        <span className="result-note">arXiv:{item.id}{item.in_library ? '' : ' · 要判断是否解决，须下载正文'}</span>
+      </li>)}</ul>
+    </div>}
+    {lineage.note && <p className="result-note">{lineage.note}</p>}
+    <p className="result-note">引用只说明读过它，不等于解决了问题。判断"是否解决"必须对照被引论文正文。</p>
+  </section>;
 }
 
 function ComparisonTable({table, evidence, openEvidence}: {table: Comparison; evidence: Evidence[]; openEvidence: (source: Evidence) => void}) {
@@ -383,6 +420,28 @@ function App() {
         </section>
         <section className="panel agent"><div className="panel-heading"><div><h2>研究任务</h2><p>限定证据范围，让结果可核查</p></div><span className="tiny-mark">RF</span></div>
           <div className="task-compose"><label htmlFor="question">你希望从论文中找到什么？</label><textarea id="question" value={question} onChange={e => setQuestion(e.target.value)} maxLength={2000}/><div className="examples"><button onClick={() => setQuestion('What hardware and training schedule were used?')}>训练硬件</button><button onClick={() => setQuestion('这篇论文的 Adam β₁ 和 β₂ 分别是多少？')}>Adam β 参数</button><button onClick={() => setQuestion('Compare the BLEU results for English to German and English to French.')}>实验指标</button></div><button className="primary" onClick={() => void submit()} disabled={!health || !eligibleCount || question.trim().length < 2 || submitting}>{submitting ? '提交中…' : health?.model_mode === 'configured' ? '执行研究任务 →' : '检索原文证据 →'}</button><p className="compose-note">{health?.model_mode === 'configured' ? '使用后端配置的模型；引用校验通过仍需人工核对。' : '大模型已关闭。可检索原文，并从单篇论文直接核对 Adam β 参数。'}</p></div>
+          <details className="task-compose demo-form">
+            <summary>答辩演示 · 三条主线 + 一条底线</summary>
+            <p className="compose-note">按钮只填问题，范围按提示勾选。每题都有一眼可查的判据，不需要看代码。</p>
+            <div className="demo-list">
+              <button onClick={() => { setTargetPaper(''); setQuestion('Transformer 和 BERT 各用了什么训练硬件、训练了多少步？'); }}>
+                <strong>① 两篇齐：直接逐格取证</strong>
+                <span>勾选 Transformer + BERT。预期 2–4 步，直接出对比表，不再有补库动作。</span>
+              </button>
+              <button onClick={() => { setTargetPaper('BERT'); setQuestion('Transformer 与 BERT 的训练硬件和训练步数有何不同？'); }}>
+                <strong>② 缺一篇：它自己去补</strong>
+                <span>只勾 Transformer，目标填 BERT。预期出现 arXiv 检索 → 下载入库 → 对比，步数明显多于①。</span>
+              </button>
+              <button onClick={() => { setTargetPaper(''); setQuestion('Transformer 自己说哪些事留给了未来工作？后来的 BERT 读过它吗，解决了其中哪一条？'); }}>
+                <strong>③ 脉络：遗留问题与被引用</strong>
+                <span>勾 Transformer + BERT。预期出现"追溯脉络"，引用结论来自 BERT 参考文献第 11 页原文，可点开核对。</span>
+              </button>
+              <button onClick={() => { setTargetPaper('QuantumVolumeNet'); setQuestion('Transformer 与 QuantumVolumeNet 的训练硬件有何不同？'); }}>
+                <strong>④ 底线：查一个不存在的论文</strong>
+                <span>任意勾选。预期明确回答检索不到，不出现任何具体数字。</span>
+              </button>
+            </div>
+          </details>
           <details className="task-compose compare-form">
             <summary>补齐论文并对比</summary>
             <p className="compose-note">可勾选 2–4 篇直接对比。只勾选一篇时，系统会按 BERT、arXiv 编号或《完整标题》补齐目标论文。</p>
@@ -411,16 +470,19 @@ function App() {
             <ol className="timeline">{task.events.map((event,i) => <li key={i} data-agent={event.tool === 'agent' || event.step?.startsWith('act_') ? 'yes' : undefined}><strong>{event.tool === 'agent' ? '决策' : event.tool}</strong><span>{event.message}</span></li>)}</ol>
             {task.result?.trace && <details className="agent-trace" open>
               <summary>每步决策明细 · {task.result.trace.status === 'completed' ? (task.result.trace.origin === 'fallback' ? '已作答（证据兜底）' : '模型自主作答') : task.result.trace.status === 'no_answer' ? '明确未找到' : '预算耗尽'} · {task.result.trace.steps.length} 步</summary>
-              <p className="result-note">每一步由模型依据上一步的工具返回决定。理由为模型自述，已与工具参数核对。</p>
+              <p className="result-note">每步的「为什么」由系统从上一步的工具返回推导，对照参数可核对；模型自述单列，仅作参考。</p>
               <ol className="timeline">{task.result.trace.steps.map(step => <li key={step.index} data-agent="yes">
-                <strong>{step.index}. {step.action}</strong>
-                <span>{step.reason || '（无说明）'}</span>
+                <strong>{step.index}. {step.trigger || step.action}</strong>
+                {step.effect && <span className="step-effect">{step.effect}</span>}
+                {step.reason && <span className="step-self">模型自述 · {step.reason}</span>}
                 {step.degraded && <span className="inline-error">{step.degraded}</span>}
                 <span className="result-note">{step.elapsed_ms}ms{step.args?.query ? ` · 检索「${step.args.query}」` : ''}{step.args?.section ? ` · 第 ${step.args.section} 节` : ''}</span>
               </li>)}</ol>
             </details>}
             {task.result?.warnings.map((w,i) => <p className="warning" key={i}>{w}</p>)}
             {!!task.result?.claims.length && <><h3>有来源的结论</h3>{task.result.claims.map((claim,i) => {const source = task.result?.evidence.find(x => x.id === claim.source_id); return <article className="claim" key={i}><p>{claim.text}</p>{claim.quote && <blockquote>{claim.quote}</blockquote>}{source && <button onClick={() => openEvidence(source)}>原文 · 第{source.page}页 ↗</button>}{claim.verified === false && <p className="result-note">{source ? '该结论为中文表述，未能逐词核对英文原文，请对照引句判断。' : '该结论未标明出处。'}</p>}</article>;})}</>}
+            {task.result?.lineage && <LineageMap lineage={task.result.lineage} evidence={task.result.evidence} openEvidence={openEvidence}/>}
+            {task.result?.lineage && !task.result?.comparison && <p><a href={`/api/tasks/${task.id}/report.md`}>下载脉络报告 · Markdown</a></p>}
             {task.result?.comparison ? <>
               <ComparisonTable table={task.result.comparison} evidence={task.result.evidence} openEvidence={openEvidence}/>
               <p><a href={`/api/tasks/${task.id}/report.md`}>下载研究报告 · Markdown</a></p>

@@ -250,9 +250,13 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             if not arxiv_fetch:
                 return {'degraded': '未配置 arXiv 下载能力', 'evidence': []}
             try:
-                doc_id, title = arxiv_fetch(fetch_id)
+                fetched = arxiv_fetch(fetch_id)
             except Exception as exc:  # noqa: BLE001
                 return {'degraded': f'arXiv:{fetch_id} 下载失败：{exc}', 'evidence': []}
+            doc_id, title = fetched[0], fetched[1]
+            # 已有文档时不再下载，第三项标记"复用"。轨迹里要能看出来，
+            # 否则"这步入库了"会误导读者以为又下了一份 PDF。
+            reused = bool(fetched[2]) if len(fetched) > 2 else False
             # 入库后立刻用问题检索新论文，避免模型再花一步"猜关键词"
             if doc_id not in doc_ids:
                 doc_ids.append(doc_id)
@@ -261,7 +265,7 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             hits = retrieve(question, [doc_id], limit=4) if question else []
             return {'evidence': hits, 'degraded': None if hits else
                     f'arXiv:{fetch_id}（{title}）已入库，但没检索到相关段落，可换关键词再查',
-                    'fetched': {'document_id': doc_id, 'title': title}}
+                    'fetched': {'document_id': doc_id, 'title': title, 'reused': reused}}
         try:
             hits = arxiv_search(query) or []
         except Exception as exc:  # noqa: BLE001
@@ -367,6 +371,26 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
                                'sources': sources},
                 'degraded': None if lines else '没有任何字段取到证据'}
 
+    def trace_lineage(args):
+        """脉络：开放问题原句 + 引用关系（参考文献原文）+ 可选库外候选。
+
+        这里刻意不判断"是否解决"：工具只给可核对的材料，
+        结论必须由模型读正文得出并写进答案，否则幻觉就从模型跑到了工具里。
+        """
+        from . import lineage
+        target = _resolve_doc(args.get('document_id'), doc_ids)
+        if not target:
+            return {'degraded': '缺少 document_id：请指明要追溯哪篇论文（留下开放问题的那篇）',
+                    'evidence': []}
+        others = args.get('other_ids')
+        if others:
+            cleaned = [d for d in _clean_ids(others, doc_ids) if d != target]
+            others = cleaned or None
+        else:
+            others = None
+        topic = str(args.get('topic') or '').strip() or None
+        return lineage.build(target, other_ids=others, topic=topic, arxiv_search=arxiv_search)
+
     return {
         'search_evidence': {
             'when': '在已入库论文中检索原文片段（最常用，找证据从它开始）',
@@ -398,5 +422,15 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             'args': {'query': '英文检索词',
                      'fetch_id': '可选，arXiv 编号如 1810.04805，填了就会下载入库并检索正文'},
             'run': search_arxiv,
+        },
+        'trace_lineage': {
+            'when': ('问题在问"这篇论文自己说没做完的事，后来的工作接了吗""谁继承了/解决了它的遗留问题"'
+                     '这类脉络时用它。返回 ① 原文里 future work / remains open 的原句（带页码，可直接引用）'
+                     '② 库内论文的参考文献里是否真的出现它的标题（一手证据）③ 可选：按 topic 找库外候选。'
+                     '注意引用≠解决：要判断"是否解决"必须再读那篇论文的正文取证，不能只看标题或摘要。'),
+            'args': {'document_id': '目标论文 id（留下开放问题的那篇）',
+                     'other_ids': '可选，要检查是否引用了它的论文 id 列表；不填则查库内全部',
+                     'topic': '可选，追库外候选时的英文检索词（如 local attention long sequence）'},
+            'run': trace_lineage,
         },
     }

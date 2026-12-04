@@ -51,6 +51,7 @@ ARXIV_STAMP = re.compile(r'arxiv\s*:\s*\d{4}\.\d{4,5}', re.I)
 REF_HEADING = re.compile(r'^\s*(?:\d+[.\s]+)?(references|bibliography|参考文献)\s*$', re.I)
 # 附录标题："Appendix A" / "A Additional Details" / "A.1 ..."
 APPENDIX_HEADING = re.compile(r'^\s*(?:appendix\s+)?([A-Z](?:\.\d{1,2}){0,2})\.?\s+\S.{2,80}$')
+APPENDIX_WORD = re.compile(r'^\s*appendix\b', re.I)
 
 
 def _line_text(line):
@@ -243,6 +244,21 @@ def merge_lines(lines, base_size):
     return blocks
 
 
+def _heading_beats_references(block, base_size, in_references):
+    """在参考文献区里，附录标题必须"版式上像标题"才成立。
+
+    实测（BERT）：参考文献条目以作者缩写开头——"Z. Chen, H. Zhang, ... 2018."——
+    正好命中 APPENDIX_HEADING（"Z." + 空格 + 内容）。一旦被判成附录，
+    reference_started 被置回 False，后面整段参考文献就成了正文，
+    参考文献只剩前 9 条（字母 A、B 开头的），C 之后全部丢失。
+
+    版式判据比文本正则更可靠：附录标题必然更大或加粗，而文献条目与正文同字号。
+    """
+    if not in_references:
+        return True
+    return block['bold'] or block['size'] > base_size + .15
+
+
 def classify(block, base_size, in_references, page_height, base_font=None):
     text = block['text']
     stripped = text.strip()
@@ -262,10 +278,16 @@ def classify(block, base_size, in_references, page_height, base_font=None):
     if APPENDIX_HEADING.match(stripped):
         # 表格内文本常形如 "C T1 T[SEP]..."，会被附录正则误命中。
         # 真正的附录标题含常见英文词，且不是全大写的记号串。
-        if not _looks_like_table_junk(stripped):
+        if not _looks_like_table_junk(stripped) and _heading_beats_references(block, base_size, in_references):
             return KIND_HEADING
     if in_references and not (CAPTION.match(stripped) or NUMBER_ONLY.match(stripped)):
-        # 参考文献区内不带编号的续行仍是条目内容
+        # 参考文献区内不带编号的续行仍是条目内容。
+        # 但附录标题也会落在这里（实测 Transformer 的 "Attention Visualizations"），
+        # 一旦混进 reference，引用核对就会读到一条不是文献的"文献"。
+        # 判据用版式事实：标题短、没有年份、没有作者逗号串。
+        if APPENDIX_WORD.match(stripped) or (
+                len(stripped) <= 60 and not re.search(r'\b(?:19|20)\d{2}\b', stripped) and ',' not in stripped):
+            return KIND_HEADING
         return KIND_REFERENCE
     if CAPTION.match(stripped) and len(stripped) < 400:
         return KIND_CAPTION
@@ -372,8 +394,10 @@ def build_blocks(doc, page_index, base_size, reference_started=False):
         text = block['text']
         if REF_HEADING.match(text.strip()):
             reference_started = True
-        elif APPENDIX_HEADING.match(text.strip()) and not _looks_like_table_junk(text.strip()):
-            # 进入附录即退出参考文献区，否则附录全文会被误标成 reference
+        elif (APPENDIX_HEADING.match(text.strip()) and not _looks_like_table_junk(text.strip())
+              and _heading_beats_references(block, base_size, reference_started)):
+            # 进入附录即退出参考文献区，否则附录全文会被误标成 reference。
+            # 同样要求"版式上像标题"：否则作者缩写开头的文献条目会提前关掉参考文献区。
             reference_started = False
         kind = classify(block, base_size, reference_started, page.rect.height)
         # 表格覆盖：把与表格 bbox 高度重叠的块标成 table

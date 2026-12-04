@@ -271,9 +271,19 @@ def task_detail(task_id: str):
 @app.get('/api/tasks/{task_id}/report.md')
 def task_report(task_id: str, request: Request):
     data = task_detail(task_id)
-    if data['status'] != 'completed' or not data['result'].get('comparison'):
-        raise HTTPException(409, '对比任务完成后可下载报告。')
-    markdown = workspace.comparison_report(data, str(request.base_url).rstrip('/'))
+    if data['status'] != 'completed':
+        raise HTTPException(409, '任务完成后可下载报告。')
+    base_url = str(request.base_url).rstrip('/')
+    result = data['result']
+    # 两种结构化产物各有各的报告形态：对比任务出"字段 × 论文"表，
+    # 脉络任务出"遗留问题 + 谁读过它"。只认 comparison 时，
+    # 脉络任务明明有完整产物却拿不到报告（实测 409）。
+    if result.get('comparison'):
+        markdown = workspace.comparison_report(data, base_url)
+    elif result.get('lineage'):
+        markdown = workspace.lineage_report(data, base_url)
+    else:
+        raise HTTPException(409, '该任务没有可下载的结构化产物（对比表或脉络）。')
     return PlainTextResponse(markdown, headers={'Content-Disposition': 'attachment; filename="researchflow-report.md"'})
 
 

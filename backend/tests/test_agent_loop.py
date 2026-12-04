@@ -297,6 +297,16 @@ class NegativeAnswerTest(unittest.TestCase):
                      '论文未报告此项。'):
             self.assertTrue(AgentRun._is_negative_answer(text), text)
 
+    def test_partial_negative_with_facts_is_still_an_answer(self):
+        """句尾"未给出"不能把整条正确答案判成没找到。
+
+        实测：答案写"Transformer 用 8 块 P100；BERT 用 4 块 TPU，但论文未给出训练步数"，
+        因为末尾含"未给出"，整条被标成 no_answer，前端按"什么都没查到"展示。
+        """
+        text = ('Transformer 用 8 块 NVIDIA P100 训练；BERT 用 4 块 Cloud TPU（共 16 个 TPU 芯片），'
+                '但论文未给出具体训练步数。')
+        self.assertFalse(AgentRun._is_negative_answer(text))
+
     def test_contrastive_answer_is_not_negative(self):
         for text in ('Pretraining was not done on GPUs; BERT used 4 Cloud TPUs instead.',
                      'Training used 8 P100 GPUs for 100,000 steps.'):
@@ -617,6 +627,124 @@ class AutoRefsDeviceCheckTest(unittest.TestCase):
         args = {'answer': 'BERT was trained on 16 GPUs.', 'refs': [], 'reason': ''}
         verdict = run.critic(args)
         self.assertFalse(verdict['ok'], '补上引用不等于通过单位校验')
+
+
+class TraceExplainTest(unittest.TestCase):
+    """轨迹里"为什么走这一步"必须是代码推导的，不是模型自述。"""
+
+    def test_fetch_id_coming_from_previous_result_is_marked(self):
+        tools, _ = fake_tools({})
+        tools['search_arxiv'] = {
+            'when': 'external',
+            'args': {'query': 'q', 'fetch_id': 'id'},
+            'run': lambda args: ({'evidence': [{'id': 'x', 'document_id': '', 'page': 0,
+                                                'text': 'arxiv_id=1810.04805 | BERT | abstract'}]}
+                                 if not args.get('fetch_id') else
+                                 {'evidence': [{'id': 'y', 'document_id': 'doc-bert', 'page': 3,
+                                                'text': 'We use 16 TPU chips.'}]}),
+        }
+        run = AgentRun('q', tools, scripted(
+            action('search_arxiv', query='BERT'),
+            action('search_arxiv', fetch_id='1810.04805'),
+        )).run()
+        self.assertIn('1810.04805', run.steps[0].result_digest + '')
+        self.assertIn('上一步的返回里出现了 1810.04805', run.steps[1].trigger,
+                      '本步的 download 由上一步的检索结果触发，必须写出来')
+        self.assertIn('doc-bert', run.steps[1].effect, '新入库的论文应在效果里')
+
+    def test_fetch_id_without_previous_hit_is_reported_honestly(self):
+        tools, _ = fake_tools({})
+        tools['search_arxiv'] = {'when': 'x', 'args': {}, 'run': lambda args: {'evidence': []}}
+        run = AgentRun('q', tools, scripted(action('search_arxiv', fetch_id='1706.03762'))).run()
+        self.assertIn('直接指定 1706.03762', run.steps[0].trigger)
+
+    def test_changed_query_is_shown_as_replan(self):
+        tools, _ = fake_tools({'first': EVIDENCE, 'second': EVIDENCE})
+        run = AgentRun('q', tools, scripted(
+            action('search_evidence', query='first'),
+            action('search_evidence', query='second'),
+        )).run()
+        self.assertIn('换了检索式', run.steps[1].trigger)
+        self.assertIn('first', run.steps[1].trigger)
+
+
+class LineageTest(unittest.TestCase):
+    """脉络：开放问题取自原文，引用关系取自参考文献原文。"""
+
+    TARGET = 'lin-target'
+    SUCCESSOR = 'lin-successor'
+    BARE = 'lin-bare'
+
+    def setUp(self):
+        from app.db import connect, init_db
+        init_db()
+        with connect() as con:
+            con.execute("DELETE FROM chunks WHERE document_id LIKE 'lin-%'")
+            con.execute("DELETE FROM documents WHERE id LIKE 'lin-%'")
+        self._seed(self.TARGET, 'Attention Is All You Need', [
+            (7, 'paragraph', 'We plan to investigate restricted attention further in future work. '
+                             'This could reduce cost for very long sequences.'),
+        ], references=[])
+        self._seed(self.SUCCESSOR, 'BERT: Pre-training of Deep Bidirectional Transformers', [
+            (3, 'paragraph', 'We pretrain on unlabeled text with two objectives.'),
+        ], references=['Ashish Vaswani, Noam Shazeer, and others. 2017. '
+                       'Attention is all you need. In Advances in Neural Information Processing Systems.'])
+        # 没有参考文献区的论文：必须如实说"无法核对"，不能当成"没引用"
+        self._seed(self.BARE, 'Paper Without Parsed References', [(2, 'paragraph', 'Body text.')],
+                   references=[])
+
+    def _seed(self, doc_id, title, paragraphs, references):
+        from app.db import connect
+        with connect() as con:
+            con.execute('INSERT INTO documents(id,filename,sha256,title,status,page_count,archived) '
+                        "VALUES (?,?,?,?,'ready',12,0)", (doc_id, f'{doc_id}.pdf', doc_id, title))
+        self._add(doc_id, paragraphs + [(10, 'reference', r) for r in references])
+
+    def _add(self, doc_id, rows):
+        from app.db import connect
+        with connect() as con:
+            for index, (page, kind, text) in enumerate(rows):
+                con.execute('INSERT INTO chunks(id,document_id,page,text,bbox,kind) VALUES (?,?,?,?,?,?)',
+                            (f'{doc_id}:{page}:{index}', doc_id, page, text, '[]', kind))
+
+    def test_open_problems_come_from_paper_text(self):
+        from app import lineage
+        problems = lineage.open_problems(self.TARGET)
+        self.assertTrue(problems)
+        self.assertIn('future work', problems[0]['quote'].lower())
+        self.assertEqual(problems[0]['page'], 7)
+
+    def test_reference_detection_uses_pdf_bibliography(self):
+        from app import lineage
+        hit = lineage.cites('Attention Is All You Need', lineage.reference_entries(self.SUCCESSOR))
+        self.assertTrue(hit['cited'])
+        self.assertEqual(hit['page'], 10)
+        self.assertIn('Vaswani', hit['quote'], '引句要带作者，人能据此核对')
+
+    def test_missing_bibliography_is_unknown_not_false(self):
+        from app import lineage
+        hit = lineage.cites('Attention Is All You Need', lineage.reference_entries(self.BARE))
+        self.assertIsNone(hit['cited'], '没解析出参考文献时不能判"没引用"')
+
+    def test_tool_reports_successor_not_judging_resolution(self):
+        from app.tools import make_tools
+        tools = make_tools([self.TARGET, self.SUCCESSOR], question='谁继承了它的遗留问题')
+        result = tools['trace_lineage']['run']({'document_id': self.TARGET})
+        boxes = {item['document_id']: item for item in result['lineage']['successors']}
+        self.assertTrue(boxes[self.SUCCESSOR]['cites_target'])
+        self.assertIsNone(boxes[self.BARE]['cites_target'])
+        self.assertIn('引用', result['text'])
+        self.assertIn('不等于', result['text'], '必须提醒引用≠解决')
+
+    def test_loop_keeps_lineage_for_the_ui(self):
+        from app.tools import make_tools
+        tools = make_tools([self.TARGET, self.SUCCESSOR], question='脉络')
+        run = AgentRun('q', tools, scripted(
+            action('trace_lineage', document_id=self.TARGET),
+            action('finish', answer='BERT 引用了它。', refs=['P1'], found=True),
+        )).run()
+        self.assertIsNotNone(run.lineage, '脉络产物要能传到出口，否则前端画不出来')
+        self.assertTrue(run.lineage['open_problems'])
 
 
 if __name__ == '__main__':

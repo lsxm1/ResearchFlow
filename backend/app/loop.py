@@ -30,6 +30,21 @@ MAX_EVIDENCE_CHARS = 12000
 TOOL_RESULT_CHARS = 600
 MAX_REPLANS = 2
 
+# 轨迹上面向人显示的动作名。工具名是给模型看的（英文、精确），
+# 展示给评委看的是这些——"search_arxiv" 和"查 arXiv 补库"不是同一回事。
+CALL_LABELS = {
+    'search_evidence': '库内检索',
+    'read_section': '读整节',
+    'extract_table': '抽表格',
+    'compare_papers': '逐字段对比',
+    'search_arxiv': '查 arXiv',
+    'trace_lineage': '追溯脉络',
+    'finish': '作答',
+    'synthesize': '系统兜底合成',
+    'finalize': '预算收尾',
+    'reuse': '重复调用',
+}
+
 log = logging.getLogger(__name__)
 
 # 元回答：只描述"证据里有什么"，不复述事实本身。
@@ -91,6 +106,12 @@ class Step:
     result_digest: str
     elapsed_ms: int
     degraded: str | None = None
+    # 为什么走这一步、这一步带来了什么变化。
+    # 由代码从上一步的工具返回与本步参数机械比对得出，**不是模型自述**。
+    # 答辩时要能指着说"这行不是我写好的"——模型自述的理由可能是空话，
+    # 而"上一步返回了 1810.04805、本步就去下载它"是可核对的因果关系。
+    trigger: str = ''
+    effect: str = ''
 
 
 @dataclass
@@ -115,6 +136,9 @@ class Run:
     # 自然语言答案之外，对比表、单元格高亮、报告下载都要它——
     # 只把结果压成一段文字，等于把已有的逐格取证能力丢在出口上。
     comparison: dict | None = None
+    # trace_lineage 的产物（开放问题原句、引用关系、库外候选）。
+    # 与 comparison 同理：这是可核对的脉络，不该只活在给模型看的那段文字里。
+    lineage: dict | None = None
     # 通过校验但未能逐词核对的结论（中文断言对照英文原文）。出口要如实标注，
     # 不能把"没核"显示成"已核"。
     unverified: bool = False
@@ -271,9 +295,14 @@ def numbers_in(text: str) -> set[str]:
     # 实测：正确答案"base 模型 100,000 步"被判成"数值 100 不在原文中"。
     for _ in range(2):   # 百万级有两次逗号，扫一遍会漏
         text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
-    # 列表序号 '1)' '2.' '(3)' 不是事实数值。不剔掉会把"两项技术"这种正确回答判成编造。
+    # 列表序号 '1)' '2.' '(3)' '（3）' 不是事实数值。不剔掉会把"两项技术"这种正确回答判成编造。
+    # 实测：答案写"两件事：(1) 扩展模态；(2) 研究局部注意力"，裁判抽到 1、2，
+    # 在原文里当然找不到，正确结论被连拒三次。
+    # 括号编号单独处理：左括号前可能是中文冒号/汉字，靠前导字符判断必漏。
+    text = re.sub(r'[（(]\s*\d{1,3}\s*[)）]', ' ', text)
     # 注意 '1.5' 的小数点不能当序号：'.' 后面必须紧跟空白才算。
-    text = re.sub(r'(?:(?<=^)|(?<=[\s,;:]))\(?\d{1,2}(?:\)|\.(?=\s))', ' ', text)
+    # 前导字符要含全角标点，否则"（1）"前的"："不匹配。
+    text = re.sub(r'(?:(?<=^)|(?<=[\s,;:，；：、]))\d{1,2}(?:\)|\.(?=\s))', ' ', text)
     # 下标编号（β1、β2、ε1）不是"多少"，是"哪一个"。先剔除再抽数值。
     text = SUBSCRIPT.sub(' ', text)
     # P100 / A100 / V100 里的数字是型号，不是数量。只在前后都没有字母时才算数值。
@@ -392,6 +421,13 @@ class AgentRun:
         self.ask_model = ask_model  # callable(system, payload) -> str
         self.document_ids = document_ids or []
         self.state = Run()
+        # 轨迹推导用的上下文：上一步工具返回的全文、上一轮的检索式。
+        # 有这两样，才能判断"本步的 fetch_id 是从上一步结果里读出来的，
+        # 还是模型凭空指定的"——这是"路径由环境决定"最硬的那条证据。
+        self._last_output = ''
+        self._last_query = ''
+        self._known_docs = set(self.document_ids)
+        self._initial_docs = set(self.document_ids)   # 本次任务开始时就能检索的论文
 
     # ---- 工具清单，交给模型选择 ----
     def tool_manifest(self):
@@ -514,7 +550,16 @@ class AgentRun:
             return False
         # "论文用的是 TPU 而不是 GPU" 是对问题的实质回答，不算没找到
         contrast = ('instead', 'rather than', 'not gpu', '而是', '不是')
-        return not any(c in text for c in contrast)
+        if any(c in text for c in contrast):
+            return False
+        # 部分否定不是"没找到"。实测：答案写"Transformer 用 8 块 P100；BERT 用 4 块 TPU，
+        # 但论文未给出训练步数"——因为句尾有"未给出"，整条被标成 no_answer，
+        # 前端于是把它当"什么都没查到"展示，明明两个断言都有原文依据。
+        # 判据用可核对的事实：有数值就说明给了实质内容。
+        if numbers_in(answer):
+            return False
+        # 没有数值时，长答案通常是定性叙述，也不该按"没找到"处理。
+        return len(text) <= 120
 
     def _finalize(self, started):
         """预算用尽后的收尾：让模型看着已有证据做最后一次判断。
@@ -619,6 +664,96 @@ class AgentRun:
             current = by_id.get(source_id)
             if isinstance(current, dict) and isinstance(source, dict):
                 current.update(source)
+
+    def _lineage_titles(self):
+        """脉络里出现过的论文标题：它们是可核对的实体名，但不在正文证据里。"""
+        box = self.state.lineage or {}
+        titles = [str((box.get('target') or {}).get('title') or '')]
+        titles += [str(item.get('title') or '') for item in (box.get('successors') or [])]
+        titles += [str(item.get('title') or '') for item in (box.get('external') or [])]
+        return [title for title in titles if title]
+
+    def _explain(self, action, args, result, new_items, before, fresh_docs=()):
+        """推导"为什么走这一步、这一步换来什么"。
+
+        这条信息不能取自模型的 reason：
+        - 模型常把工具描述抄成理由（"因为需要检索原文"），等于没说；
+        - 空 reason 也不少见，轨迹上就是一片"（无说明）"。
+        所以全部由代码从**上一步的工具返回**与**本步参数**比对得出。
+        判据是可核对的字符串：上一步返回里有 1810.04805，本步就去下载它。
+        """
+        prev_text = self._last_output or ''
+        friendly = CALL_LABELS.get(action, action)
+        trigger = ''
+
+        fetch_id = str(args.get('fetch_id') or '').strip()
+        query = str(args.get('query') or '').strip()
+        if action == 'search_arxiv' and fetch_id:
+            if fetch_id in prev_text:
+                trigger = f'上一步的返回里出现了 {fetch_id}，本步直接下载它'
+            else:
+                trigger = f'直接指定 {fetch_id}，没有经过检索'
+        elif action == 'search_arxiv':
+            count = sum(1 for step in self.state.steps if step.action == 'search_arxiv') + 1
+            trigger = f'第 {count} 次检索 arXiv'
+            if self._last_query and query != self._last_query:
+                trigger += f'（换了检索式：上一步用「{self._last_query[:30]}」）'
+            elif self._last_query:
+                trigger += '（检索式与上一步相同）'
+        elif action == 'search_evidence':
+            if self._last_query and query and query != self._last_query:
+                trigger = f'换了检索式：上一步用的是「{self._last_query[:40]}」'
+            elif self.state.steps:
+                trigger = '在库内原文里找证据'
+            else:
+                trigger = '从库内原文开始找证据'
+        elif action == 'compare_papers':
+            ids = [str(i) for i in (args.get('document_ids') or [])]
+            # 新入库 = 不在本次任务一开始的可检索范围内（_initial_docs）
+            fresh = [i for i in ids if i not in self._initial_docs]
+            trigger = ('用本次刚补进库的论文参与对比' if fresh
+                       else f'对 {len(ids) or len(self.document_ids)} 篇论文逐字段取证')
+        elif action == 'read_section':
+            section = str(args.get('section') or '')
+            keyword = str(args.get('contains') or '').strip()
+            trigger = f'读第 {section} 节' + (f'，优先含「{keyword}」的段落' if keyword else '')
+        elif action == 'extract_table':
+            trigger = '从表格里抽数值' if not args.get('page') else f'抽第 {args["page"]} 页的表格'
+        elif action == 'trace_lineage':
+            trigger = '追溯这篇论文自己留下的开放问题与后续引用'
+        elif action == 'finish':
+            trigger = '上一版答案被裁判打回，本步按反馈重答' if self.state.feedback else '依据已收集的证据作答'
+        elif action in ('synthesize', 'finalize'):
+            trigger = '模型没有给出答案，由系统触发'
+        elif action == 'reuse':
+            trigger = '重复调用被拦下'
+
+        added = len(self.state.evidence) - before
+        effects = []
+        if added > 0:
+            effects.append(f'新增 {added} 条证据')
+        fetched = result.get('fetched') if isinstance(result, dict) else None
+        reused_id = (str(fetched.get('document_id') or '')
+                     if isinstance(fetched, dict) and fetched.get('reused') else '')
+        # 同一篇论文既可能"对本次任务是新出现的"、又"库里本来就有"，
+        # 两者说法不能并列（实测出现过"新入库 X；复用库内已有论文 X"）。
+        visible = [d for d in fresh_docs if str(d) != reused_id]
+        if visible:
+            effects.append(f'接入 {", ".join([str(d)[:12] for d in visible][:2])}（新进入本次检索范围）')
+        if reused_id:
+            effects.append(f'复用库内已有论文 {reused_id[:12]}，未重复下载')
+        comparison = result.get('comparison') if isinstance(result, dict) else None
+        if isinstance(comparison, dict):
+            effects.append(f'对比表 {len(comparison.get("rows") or [])} 字段 × '
+                           f'{len(comparison.get("papers") or [])} 篇')
+        lineage = result.get('lineage') if isinstance(result, dict) else None
+        if isinstance(lineage, dict):
+            effects.append(f'开放问题 {len(lineage.get("open_problems") or [])} 条')
+        if isinstance(result, dict) and result.get('degraded'):
+            effects.append(f'降级：{str(result["degraded"])[:60]}')
+        if not effects:
+            effects.append('没有取到新证据')
+        return f'{friendly}｜{trigger}' if trigger else friendly, '；'.join(effects)
 
     def payload(self):
         return {
@@ -787,7 +922,14 @@ class AgentRun:
         # ② 其余中文断言无法核对，标记未核验，由出口如实显示，不冒充已核实。
         if has_cjk(answer) and not numbers_in(answer):
             terms = {w for w in TERM.findall(answer) if w not in STOPWORDS_EN}
-            wider_text = ' '.join((e.get('text') or '') for e in self.state.evidence)
+            # 可核对的上下文不能只有证据正文：
+            # ① 问题里出现的专名是已知实体（问"BERT 读过它吗"，答案写 BERT 不算编造）；
+            # ② 脉络工具把论文标题放在 lineage 里，正文证据中不会出现"BERT"这个词；
+            # ③ 开放问题的原句常以 "this approach" 开头，本身不含专名。
+            # 三者缺一，正确答案都会被判成幻觉（实测连拒两次）。
+            wider_text = ' '.join([self.question]
+                                  + [(e.get('text') or '') for e in self.state.evidence]
+                                  + self._lineage_titles())
             invented = sorted(w for w in terms if w not in wider_text)
             if invented:
                 # 只认"整个池都没有"的专名。术语出现在别处（尤其论文标题里的
@@ -836,7 +978,9 @@ class AgentRun:
                     answered = True
                 if found is False and not answered:
                     self.state.steps.append(Step(index, 'finish', decision.args, decision.reason,
-                                                 '', int((time.monotonic() - t0) * 1000)))
+                                                 '', int((time.monotonic() - t0) * 1000), None,
+                                                 '作答｜模型判断材料里确实没有答案',
+                                                 '明确回答未找到，不编造'))
                     self.state.status = 'no_answer'
                     self.state.limitation = str(decision.args.get('why') or '在已检查的材料里未找到。')
                     return self.state
@@ -850,7 +994,11 @@ class AgentRun:
                 # "审计说 P2、结论仍按 P1 跳转"（评价复现的问题）。
                 self.state.steps.append(Step(index, 'finish', verdict_args, decision.reason,
                                              verdict['digest'], int((time.monotonic() - t0) * 1000),
-                                             None if verdict['ok'] else 'critic 打回：' + verdict['why']))
+                                             None if verdict['ok'] else 'critic 打回：' + verdict['why'],
+                                             ('作答｜上一版被裁判打回，本步按反馈重答'
+                                              if self.state.feedback else '作答｜依据已收集的证据作答'),
+                                             (f'裁判放行，引用 {len(verdict_args.get("refs") or [])} 条证据'
+                                              if verdict['ok'] else f'裁判打回：{verdict["why"][:60]}')))
                 if verdict['ok']:
                     self.state.answer = str(verdict_args.get('answer') or '')
                     self.state.refs = [str(r).strip().upper() for r in (verdict_args.get('refs') or [])]
@@ -873,7 +1021,9 @@ class AgentRun:
                         continue
                     if self.state.evidence:
                         self.state.steps.append(Step(index, 'synthesize', {}, '空答案后改用证据直接合成',
-                                                     '', int((time.monotonic() - t0) * 1000)))
+                                                     '', int((time.monotonic() - t0) * 1000), None,
+                                                     '系统兜底合成｜模型连续两次给出了空答案',
+                                                     '用现有证据合成结论，仍须过裁判'))
                         return self._fallback_answer(t0)
                 if replans >= MAX_REPLANS:
                     # 只有"没给出内容"才允许兜底合成；"给了内容但数值/链接对不上"必须判失败。
@@ -881,7 +1031,9 @@ class AgentRun:
                     # 也会让对抗测试永远测不出问题。
                     if self.state.evidence and verdict['why'] in ('答案为空', '模型没有返回 JSON'):
                         self.state.steps.append(Step(index, 'synthesize', {}, '重规划用尽，改由证据直接合成',
-                                                     '', int((time.monotonic() - t0) * 1000)))
+                                                     '', int((time.monotonic() - t0) * 1000), None,
+                                                     '系统兜底合成｜重规划次数用尽',
+                                                     '用现有证据合成结论，仍须过裁判'))
                         return self._fallback_answer(t0)
                     self.state.status = 'failed'
                     self.state.limitation = f'答案未通过证据校验：{verdict["why"]}'
@@ -913,7 +1065,8 @@ class AgentRun:
                                        'use another tool, or state that the material does not contain it.')
                 self.state.steps.append(Step(index, decision.action, decision.args, decision.reason,
                                              '(已在上一轮出现过，未重复执行)',
-                                             int((time.monotonic() - t0) * 1000), '重复调用被拦下'))
+                                             int((time.monotonic() - t0) * 1000), '重复调用被拦下',
+                                             '重复调用｜参数与上一轮完全相同', '未执行，避免空转'))
                 continue
             repeat_hits = 0
             idle_rounds = 0
@@ -929,23 +1082,42 @@ class AgentRun:
             self.state.evidence.extend(new_items)
             # 新出现的论文要进可检索范围：arXiv 补库后如果没有这一步，
             # 模型看得到正文却不知道它的 document_id 可以用于后续对比（实测漏调 compare_papers）。
+            fresh_docs = []
             for item in new_items:
                 if isinstance(item, dict):
                     doc_id = item.get('document_id')
-                    if doc_id and doc_id not in self.document_ids:
-                        self.document_ids.append(doc_id)
+                    if doc_id and doc_id not in self._known_docs and doc_id not in fresh_docs:
+                        fresh_docs.append(doc_id)
             # 对比工具除了给模型读的文本，还带回一份结构化产物。
             # 这里必须留住：答案说"逐项对比见下表"，表本身不在答案里。
             comparison = result.get('comparison')
             if isinstance(comparison, dict) and comparison.get('rows'):
                 self._merge_sources(comparison.pop('sources', None) or {})
                 self.state.comparison = comparison
+            # 脉络同理：开放问题原句与"谁引用了它"要给前端画出来，
+            # 不能只活在交给模型的那段文字里。
+            lineage = result.get('lineage')
+            if isinstance(lineage, dict) and lineage.get('open_problems'):
+                self.state.lineage = lineage
             if 'query' in decision.args:
                 self.state.queries.append(str(decision.args['query'])[:120])
+            trigger, effect = self._explain(decision.action, decision.args, result,
+                                            new_items, before, fresh_docs)
             self.state.steps.append(Step(
                 index, decision.action, decision.args, decision.reason,
                 trim(' '.join(e.get('text', '') for e in new_items))[:200],
-                int((time.monotonic() - t0) * 1000), result.get('degraded')))
+                int((time.monotonic() - t0) * 1000), result.get('degraded'),
+                trigger, effect))
+            # 上下文最后更新：_explain 判断"fetch_id 是否来自上一步"时，
+            # 必须看到的是**上一步**的返回，而不是本步自己刚产生的内容。
+            for doc_id in fresh_docs:
+                if doc_id not in self.document_ids:
+                    self.document_ids.append(doc_id)
+                self._known_docs.add(doc_id)
+            self._last_output = (' '.join(str(e.get('text') or '') for e in new_items)
+                                 + ' ' + str(result.get('text') or ''))
+            if decision.args.get('query'):
+                self._last_query = str(decision.args['query'])[:120]
             if len(self.state.evidence) == before:
                 idle_rounds += 1
                 if idle_rounds >= 2:
@@ -975,6 +1147,7 @@ class AgentRun:
         # 也让预算终止看起来像是系统的答案。让模型自己收尾，责任归属才清楚。
         if self.state.evidence:
             self.state.steps.append(Step(len(self.state.steps) + 1, 'finalize', {},
-                                         '预算用尽，基于现有证据做最后判断', '', 0))
+                                         '预算用尽，基于现有证据做最后判断', '', 0, None,
+                                         '预算收尾｜模型用完了工具调用次数', '让它自己收尾，而不是由代码替它作答'))
             return self._finalize(started)
         return self.state

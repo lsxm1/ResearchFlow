@@ -352,3 +352,52 @@ def comparison_report(task, base_url):
         lines.extend(('', '## 写作提纲', authoring.outline(task['question'], rows)['markdown'].replace('/api/documents/', base_url + '/api/documents/')))
     lines.extend(('', '## 执行记录', *[f"- {event['tool']} · {event['message']}" for event in task['events']]))
     return '\n'.join(lines) + '\n'
+
+
+def lineage_report(task, base_url):
+    """脉络任务的研究报告。
+
+    与对比报告分开：这里没有"字段 × 论文"的表格，只有"论文自己说的话"
+    和"谁读过它"。硬塞进对比报告的模板，只会产生一堆空表。
+    """
+    result = task['result']
+    box = result['lineage']
+    target = box['target']
+    marks = {True: '已引用', False: '未出现', None: '无法核对'}
+
+    def link(doc_id, page):
+        return f'{base_url}/api/documents/{doc_id}/file#page={page or 1}'
+
+    lines = ['# ResearchFlow 脉络报告', '', '## 研究问题', task['question'], '',
+             '## 目标论文',
+             f"- 《{target['title']}》"
+             + (f" · arXiv:{target['arxiv_id']}" if target.get('arxiv_id') else '')]
+    if box.get('open_problems'):
+        lines.extend(('', '## 它自己留下的遗留问题'))
+        for index, item in enumerate(box['open_problems'], 1):
+            lines.append(f"{index}. 第 {item['page']} 页 · 原文措辞「{item['cue']}」")
+            lines.append(f"   > {item['quote']}")
+            lines.append(f"   - [原文 · 第 {item['page']} 页]({link(target['document_id'], item['page'])})")
+    else:
+        lines.extend(('', '## 它自己留下的遗留问题',
+                      '原文里没有找到 future work / remains open 一类的自述。'))
+    if box.get('successors'):
+        lines.extend(('', '## 后来的论文是否读过它（依据参考文献区原文）'))
+        for item in box['successors']:
+            lines.append(f"- 《{item['title']}》 · **{marks.get(item['cites_target'], '无法核对')}**")
+            if item.get('quote'):
+                lines.append(f"  > {item['quote']}")
+            if item.get('page'):
+                lines.append(f"  - [参考文献 · 第 {item['page']} 页]"
+                             f"({link(item['document_id'], item['page'])})")
+            if item.get('why'):
+                lines.append(f"  - {item['why']}")
+    if box.get('external'):
+        lines.extend(('', '## 库外候选（需下载正文才能判断是否解决）'))
+        lines.extend(f"- arXiv:{item['id']} · {item['title']}" for item in box['external'])
+    lines.extend(('', '## 判读说明',
+                  '引用只说明这篇论文读过目标论文，不等于它解决了其中任何一个遗留问题。',
+                  '判断"是否解决"必须对照被引论文的正文，并给出原文依据。'))
+    lines.extend(('', '## 执行记录',
+                  *[f"- {event['tool']} · {event['message']}" for event in task['events']]))
+    return '\n'.join(lines) + '\n'

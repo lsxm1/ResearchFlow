@@ -217,6 +217,16 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
 
     def arxiv_fetch(identifier: str):
         """下载并入库，返回 (doc_id, title)。供模型在"找到论文后继续读正文"时调用。"""
+        # 已在库里的不再下载。实测：模型会为"再确认一次"把同一篇又下一遍，
+        # 库里于是出现同一 arXiv 编号的多份副本，后续对比会出现"两篇内容一样"，
+        # 还白烧一步的时间（PDF 下载 + 解析）。
+        with connect() as con:
+            existing = con.execute(
+                "SELECT id,title FROM documents WHERE arxiv_id=? AND archived=0 "
+                "AND status IN ('ready','partial') ORDER BY page_count DESC LIMIT 1",
+                (identifier,)).fetchone()
+        if existing is not None:
+            return existing['id'], (existing['title'] or identifier), True
         with httpx.Client(timeout=60, trust_env=False, follow_redirects=True) as client:
             doc_id = arxiv.download_pdf(client, identifier)
         from .comparison import wait_for_document
@@ -226,7 +236,7 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
         if row['status'] not in ('ready', 'partial'):
             raise ValueError(f'arXiv:{identifier} 已下载但解析未完成（状态 {row["status"]}）')
         title = row['title'] if 'title' in row.keys() else ''
-        return doc_id, title or identifier
+        return doc_id, title or identifier, False
 
     tools = make_tools(ids, arxiv_search=arxiv_lookup, arxiv_fetch=arxiv_fetch, question=question)
     runner = AgentRun(question, tools, ask_model_for_decision, ids)
@@ -234,7 +244,8 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
     # 只把"决策开始"和终态写进 events，逐步动作放在 result.trace 里单独渲染。
     # 决策：两处都写会导致前端同一批动作显示两遍，反而让人看不清。
     summary = {'search_evidence': '检索', 'read_section': '读章节',
-               'extract_table': '抽表格', 'search_arxiv': '查 arXiv', 'finish': '作答'}
+               'extract_table': '抽表格', 'search_arxiv': '查 arXiv', 'finish': '作答',
+               'compare_papers': '逐字段对比', 'trace_lineage': '追溯脉络'}
     actions = [summary.get(s.action, s.action) for s in run.steps]
     update(task_id, event={'step': 'agent', 'tool': 'agent',
                            'message': f'模型自主决策 {len(run.steps)} 步：{" → ".join(actions)}'})
@@ -287,7 +298,11 @@ def execute(task_id: str):
                 'audit': run.audit,
                 'steps': [{'index': s.index, 'action': s.action, 'args': s.args,
                            'reason': s.reason, 'elapsed_ms': s.elapsed_ms,
-                           'degraded': s.degraded} for s in run.steps],
+                           'degraded': s.degraded,
+                           # trigger/effect 由代码从上一步返回推导，不是模型自述。
+                           # 答辩时"这一步为什么走"要有可核对的答案，而不是一句
+                           # 模型自己写的"因为需要检索"。
+                           'trigger': s.trigger, 'effect': s.effect} for s in run.steps],
             }
             evidence = run.evidence or evidence
             if run.status == 'completed' and run.answer:
@@ -336,6 +351,10 @@ def execute(task_id: str):
         # 只把它塞进自然语言答案里，报告接口就永远 409、前端也画不出对比表。
         if run is not None and run.comparison:
             result['comparison'] = run.comparison
+        if run is not None and run.lineage:
+            # 开放问题原句 + 引用关系（参考文献原文）一起交付。
+            # 只把它写进自然语言答案，前端就画不出脉络，评委也点不到引用页。
+            result['lineage'] = run.lineage
         if validation is not None:
             result['validation'] = validation
         if loop_trace is not None:

@@ -53,3 +53,33 @@
 .agent-trace .timeline li strong { color: #1f4a34; font-weight: 600; }
 .timeline li[data-agent="yes"] { border-left-color: #7fb894; }
 .timeline li[data-agent="yes"]:before { background: #3f8c5f; }
+
+/* 论文脉络：开放问题、引用关系、库外候选 */
+.lineage { margin: 18px 0; border: 1px solid #d9e5d6; border-radius: 8px; padding: 14px 15px; background: #fbfdf9; }
+.lineage-target { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 12px; padding-bottom: 10px; border-bottom: 1px solid #e7eede; }
+.lineage-target strong { font-size: 12px; font-weight: 600; }
+.lineage-row { margin-top: 14px; }
+.lineage-row h4 { font-size: 10px; font-weight: 600; color: #5d7452; margin: 0 0 8px; letter-spacing: .4px; }
+.lineage-list { list-style: none; margin: 0; padding: 0; }
+.lineage-list li { border-left: 2px solid #e2ebdb; padding: 0 0 10px 11px; margin-bottom: 8px; }
+.lineage-list li:last-child { margin-bottom: 0; }
+.lineage-head { display: flex; align-items: flex-start; gap: 8px; }
+.lineage-head strong { font-size: 11px; font-weight: 550; line-height: 1.6; flex: 1; }
+.lineage-list blockquote { font-size: 10px; color: #7c8b70; margin: 6px 0 4px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lineage-list button { font-size: 10px; color: #41794f; padding: 0; }
+.cite-badge { font-size: 9px; padding: 2px 6px; border-radius: 9px; white-space: nowrap; flex-shrink: 0; }
+.cite-badge.cited { background: #e6f2e2; color: #3c7448; }
+.cite-badge.absent { background: #f0f1ec; color: #8a9184; }
+.cite-badge.unknown { background: #faf1dd; color: #8d7440; }
+
+/* 轨迹：系统推导的原因（深色）与模型自述（浅色）要能一眼分开 */
+.timeline li span.step-effect { color: #356b4c; font-size: 10px; }
+.timeline li span.step-self { color: #9aa592; font-size: 9px; font-style: italic; }
+
+/* 答辩演示题 */
+.demo-form { margin-top: 0; }
+.demo-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.demo-list button { text-align: left; border: 1px solid #e2e9da; border-radius: 6px; padding: 9px 11px; background: #fafcf7; display: flex; flex-direction: column; gap: 4px; }
+.demo-list button:hover:not(:disabled) { background: #f2f7ec; }
+.demo-list strong { font-size: 10.5px; font-weight: 600; color: #3d5c44; }
+.demo-list span { font-size: 9px; color: #8b9782; line-height: 1.65; }

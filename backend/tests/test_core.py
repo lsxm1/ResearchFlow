@@ -217,6 +217,36 @@ class CoreTests(unittest.TestCase):
         self.assertIn('eight NVIDIA P100 GPUs', response.text)
         self.assertIn(f'/api/documents/{doc_id}/file', response.text)
 
+    def test_report_covers_lineage_tasks(self):
+        """脉络任务没有对比表，报告也必须能下载。
+
+        实测：只认 result['comparison'] 时，脉络任务产物齐全却拿到 409，
+        现场演示"点下载"就是一次报错。
+        """
+        doc_id = self.upload_ready()
+        lineage = {'target': {'document_id': doc_id, 'title': 'Attention Is All You Need', 'arxiv_id': '1706.03762'},
+                   'open_problems': [{'page': 7, 'section': '4', 'cue': 'future work',
+                                      'quote': 'We plan to investigate restricted attention in future work.'}],
+                   'successors': [{'document_id': doc_id, 'title': 'BERT', 'cites_target': True,
+                                   'quote': 'Attention is all you need.', 'page': 11,
+                                   'evidence_id': 'cite-1'}],
+                   'external': [], 'note': ''}
+        result = {'mode': 'agent', 'claims': [], 'warnings': [],
+                  'evidence': [{'id': 'cite-1', 'document_id': doc_id, 'page': 11, 'title': 'BERT',
+                                'text': 'Attention is all you need.', 'source': 'text',
+                                'file_url': f'/api/documents/{doc_id}/file#page=11'}],
+                  'lineage': lineage}
+        task_id = uuid4().hex
+        with connect() as con:
+            con.execute('INSERT INTO tasks (id,question,document_ids,status,result) VALUES (?,?,?,?,?)',
+                        (task_id, 'leave open problems', json.dumps([doc_id]), 'completed', json.dumps(result)))
+        response = self.client.get(f'/api/tasks/{task_id}/report.md')
+        self.assertEqual(response.status_code, 200, response.text[:200])
+        self.assertIn('遗留问题', response.text)
+        self.assertIn('已引用', response.text)
+        self.assertIn(f'/api/documents/{doc_id}/file#page=11', response.text)
+        self.assertIn('不等于', response.text, '报告也必须写明引用≠解决')
+
     def test_renaming_cannot_bypass_exact_duplicate_detection(self):
         doc_id = self.upload_ready()
         response = self.client.post('/api/documents', files={'file': ('totally-renamed.pdf', self.native, 'application/pdf')})
