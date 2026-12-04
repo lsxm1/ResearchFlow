@@ -17,6 +17,7 @@ import httpx
 import pymupdf
 from fastapi.testclient import TestClient
 from app.comparison import hardware_excerpt, summarize_cells
+from app.config import model_config
 from app.documents import arxiv_page_title
 from app.library_tools import reference_title_span
 from app.db import connect
@@ -96,13 +97,17 @@ def pdf_bytes(text, image=False):
 
 
 def wait_for(client, path, field, terminal):
-    deadline = time.monotonic() + 20
+    # 45 秒而非 20 秒：后台解析线程与测试进程抢 CPU 时，20 秒窗口会假超时
+    # （实测与其他重任务并行运行时必现，单独跑则从不出现）。
+    # 这里测的是"解析最终完成并给出终态"，不是解析有多快——用速度断言功能，
+    # 只会得到一条随机器负载变色的测试。
+    deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         data = client.get(path).json()
         if data[field] in terminal:
             return data
         time.sleep(.05)
-    raise AssertionError('Background operation timed out')
+    raise AssertionError('Background operation timed out (45s)')
 
 
 class CoreTests(unittest.TestCase):
@@ -827,3 +832,32 @@ class CoreTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ModelModeInferenceTest(unittest.TestCase):
+    """配置漏一项不该让整套 Agent 能力消失。
+
+    评委/部署者按 README 填了 base_url、模型名和 key，却漏了 RF_MODEL_MODE，
+    旧实现会静默退回"无模型"模式——界面上一直写着"证据检索模式"，
+    看起来像 Agent 功能没做出来，而不是配置少填了一行。
+    """
+
+    def test_complete_credentials_infer_openai_compatible(self):
+        environment = {'RF_MODEL_MODE': '', 'RF_MODEL_BASE_URL': 'https://api.example.com/v1',
+                       'RF_MODEL_NAME': 'demo-model', 'RF_MODEL_API_KEY': 'sk-test'}
+        with patch.dict(os.environ, environment, clear=False):
+            self.assertEqual(model_config()['mode'], 'openai_compatible')
+
+    def test_explicit_disabled_wins(self):
+        """显式写 disabled 必须照办：现场断网演示靠它。"""
+        environment = {'RF_MODEL_MODE': 'disabled', 'RF_MODEL_BASE_URL': 'https://api.example.com/v1',
+                       'RF_MODEL_NAME': 'demo-model', 'RF_MODEL_API_KEY': 'sk-test'}
+        with patch.dict(os.environ, environment, clear=False):
+            self.assertEqual(model_config()['mode'], 'disabled')
+
+    def test_half_filled_credentials_stay_disabled(self):
+        """只填了一部分就推断成"已配置"，会让每个任务都失败在鉴权上——宁可保持关闭。"""
+        environment = {'RF_MODEL_MODE': '', 'RF_MODEL_BASE_URL': 'https://api.example.com/v1',
+                       'RF_MODEL_NAME': 'demo-model', 'RF_MODEL_API_KEY': ''}
+        with patch.dict(os.environ, environment, clear=False):
+            self.assertEqual(model_config()['mode'], 'disabled')

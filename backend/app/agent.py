@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from time import monotonic
 import httpx
+from . import router, stream
 from .config import model_config
 from .db import connect
 from .qa_facts import adam_beta_evidence, hardware_quantities, requested_adam_betas, training_step_quantities
@@ -26,6 +27,10 @@ qa_deadline: ContextVar[float | None] = ContextVar('qa_deadline', default=None)
 
 
 def update(task_id, *, status=None, event=None, result=None):
+    if event:
+        # 同一条事件走两条路：写库（任务结束后可回看）+ 进内存流（执行中可实时看到）。
+        # 只写库的话前端只能轮询，做不出"边跑边显示"的效果。
+        stream.publish(task_id, event)
     with connect() as con:
         row = con.execute('SELECT events FROM tasks WHERE id=?', (task_id,)).fetchone()
         if not row:
@@ -40,7 +45,41 @@ def update(task_id, *, status=None, event=None, result=None):
             con.execute('UPDATE tasks SET result=? WHERE id=?', (json.dumps(result, ensure_ascii=False), task_id))
 
 
-def chat_completion(system: str, content: str, *, structured: bool, max_tokens=None):
+def _streamed(client, cfg, headers, request, on_delta):
+    """SSE 流式读取，每收到一段增量就回调。
+
+    决策输出是 JSON，逐 token 显示出来正好就是"Agent 的思考过程"——
+    这是官方 e 组要的「思考过程可视化」，而不是等它想完再一次性贴上去。
+    """
+    request = {**request, 'stream': True}
+    parts, finish = [], None
+    with client.stream('POST', cfg['base_url'] + '/chat/completions',
+                       headers=headers, json=request) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line or not line.startswith('data:'):
+                continue
+            payload = line[5:].strip()
+            if payload == '[DONE]':
+                break
+            try:
+                chunk = json.loads(payload)
+            except ValueError:
+                continue
+            choice = (chunk.get('choices') or [{}])[0]
+            delta = (choice.get('delta') or {}).get('content')
+            if delta:
+                parts.append(delta)
+                on_delta(delta)
+            if choice.get('finish_reason'):
+                finish = choice['finish_reason']
+    text = ''.join(parts).strip()
+    if not text:
+        raise ValueError('流式返回为空')
+    return text, finish
+
+
+def chat_completion(system: str, content: str, *, structured: bool, max_tokens=None, on_delta=None):
     cfg = model_config()
     headers = {'Authorization': f"Bearer {cfg['key']}"} if cfg['key'] else {}
     request = {'model': cfg['model'], 'temperature': 0,
@@ -57,6 +96,12 @@ def chat_completion(system: str, content: str, *, structured: bool, max_tokens=N
     if remaining <= 0:
         raise httpx.TimeoutException('Q&A model budget elapsed')
     with httpx.Client(timeout=httpx.Timeout(remaining, connect=min(10, remaining)), trust_env=False) as client:
+        if on_delta is not None:
+            try:
+                return _streamed(client, cfg, headers, request, on_delta)
+            except Exception:  # noqa: BLE001 - 服务端不支持 stream 时退回一次性返回
+                # 观测通道失败不能让任务失败：退回非流式，答案照常产出，只是没有打字机效果。
+                request.pop('stream', None)
         response = client.post(cfg['base_url'] + '/chat/completions', headers=headers, json=request)
         response.raise_for_status()
         choice = response.json()['choices'][0]
@@ -191,9 +236,10 @@ def answer_with_model(task_id, question, ids, evidence, warnings):
     return claims, evidence, validation
 
 
-def ask_model_for_decision(system: str, payload: dict) -> str:
+def ask_model_for_decision(system: str, payload: dict, on_delta=None) -> str:
     """决策循环用的单次调用。与 call_model 分开，因为决策必须拿到原始文本。"""
-    raw, _ = chat_completion(system, json.dumps(payload, ensure_ascii=False), structured=True, max_tokens=600)
+    raw, _ = chat_completion(system, json.dumps(payload, ensure_ascii=False), structured=True,
+                             max_tokens=600, on_delta=on_delta)
     return raw
 
 
@@ -239,7 +285,27 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
         return doc_id, title or identifier, False
 
     tools = make_tools(ids, arxiv_search=arxiv_lookup, arxiv_fetch=arxiv_fetch, question=question)
-    runner = AgentRun(question, tools, ask_model_for_decision, ids)
+    def route_model(system, payload):
+        """路由调用要短：它只是选身份，不该吃掉任务的检索预算。"""
+        raw, _ = chat_completion(system, json.dumps(payload, ensure_ascii=False),
+                                 structured=True, max_tokens=120)
+        return raw
+
+    routed = router.route(question, route_model)
+    update(task_id, event={'step': 'route', 'tool': 'router',
+                           'message': f'路由到「{routed["name"]}」：{routed["why"]}'
+                                      f'（{"模型判断" if routed["source"] == "model" else "按关键词兜底"}）'})
+
+    def publish_token(text):
+        """把模型增量写进事件流，前端按打字机效果渲染。"""
+        stream.publish(task_id, {'delta': text}, phase='token')
+
+    def ask_model(system, payload):
+        # 决策输出的每一段增量都推给前端：用户看到的是它正在想什么，
+        # 而不是七八秒的白屏之后一次性出现整条轨迹。
+        return ask_model_for_decision(system, payload, on_delta=publish_token)
+
+    runner = AgentRun(question, tools, ask_model, ids, role=routed)
     run = runner.run()
     # 只把"决策开始"和终态写进 events，逐步动作放在 result.trace 里单独渲染。
     # 决策：两处都写会导致前端同一批动作显示两遍，反而让人看不清。
@@ -247,6 +313,9 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
                'extract_table': '抽表格', 'search_arxiv': '查 arXiv', 'finish': '作答',
                'compare_papers': '逐字段对比', 'trace_lineage': '追溯脉络'}
     actions = [summary.get(s.action, s.action) for s in run.steps]
+    # 路由结果挂在 run 上带回 execute：loop_trace 在 execute 里构造，
+    # 直接用这里定义的局部变量会 NameError（实测整条任务因此 failed）。
+    run.role = routed
     update(task_id, event={'step': 'agent', 'tool': 'agent',
                            'message': f'模型自主决策 {len(run.steps)} 步：{" → ".join(actions)}'})
     return run
@@ -293,6 +362,8 @@ def execute(task_id: str):
             loop_trace = {
                 'status': run.status,
                 'origin': run.origin,   # agent=模型自主完成，fallback=证据兜底合成
+                # 路由身份：谁在判断这件事。答辩时"为什么这样拆任务"的答案从这里开始。
+                'role': getattr(run, 'role', None),
                 'limitation': run.limitation,
                 'queries': run.queries,
                 'audit': run.audit,
@@ -366,3 +437,6 @@ def execute(task_id: str):
         update(task_id, status='failed', result={'mode': 'error', 'claims': [], 'evidence': [],
                'warnings': ['原文证据任务执行失败，请重试。详细错误见后端日志。']},
                event={'step': 'failed', 'message': '任务中止，未生成未经验证的答案。', 'tool': 'workflow'})
+    finally:
+        # 关闭事件流：SSE 端点据此收尾，否则前端会一直挂着连接等一个不会来的事件。
+        stream.close(task_id)

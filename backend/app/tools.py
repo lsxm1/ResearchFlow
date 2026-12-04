@@ -12,7 +12,9 @@ import re
 from .compare_plan import FIELDS
 from .comparison import find_cells
 from .db import connect
-from .retrieval import retrieve
+# 决策循环里的检索走混合通道（BM25 + LSA，RRF 融合）；
+# 对比/写作等规则流程仍用纯 BM25，避免一次改动波及全部出口。
+from .retrieval import retrieve_hybrid as retrieve
 
 
 def _row_to_evidence(row, score=None):

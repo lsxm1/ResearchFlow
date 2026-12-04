@@ -149,6 +149,176 @@ def _excerpt(text, probe, width=240):
     return flat[:width]
 
 
+# 引用编号：单独一个 [11]，或组合 [3, 7, 11]。两者都要能读出来。
+CITATION_ONE = re.compile(r'\[(\d{1,3})\]')
+CITATION_GROUP = re.compile(r'\[\s*\d+(?:\s*[,–—-]\s*\d+)+\s*\]')
+AUTHOR_YEAR_YEAR = re.compile(r'\b(?:19|20)\d{2}\b')
+# 引用语境：这三类能说明"它用这篇文献做了什么"，比"列在参考文献里"有信息量。
+CONTRAST = re.compile(r'\b(outperform\w*|better than|unlike|in contrast|compared (?:to|with)|'
+                      r'superior|improv\w* over)\b', re.I)
+BASIS = re.compile(r'\b(build(?:s|ing)? on|extend\w*|follow\w*|inspired by|based on|'
+                   r'motivat\w*|adapt\w*|generaliz\w*)\b', re.I)
+DATA = re.compile(r'\b(dataset|corpus|benchmark|toolkit|library|implementation)\b', re.I)
+
+
+def _markers(sentence):
+    found = {int(x) for x in CITATION_ONE.findall(sentence)}
+    for group in CITATION_GROUP.findall(sentence):
+        found |= {int(x) for x in re.findall(r'\d+', group)}
+    return found
+
+
+def entry_marker(entries, title):
+    """找目标标题在参考文献区里的条目编号和原文。
+
+    编号是连接"参考文献条目"与"正文引用"的唯一线索。取不到编号就不能断言
+    引用强度——那是猜，不是证据。
+    """
+    key = normalize(title)
+    words = [w for w in key.split() if w not in TITLE_SKIP]
+    if len(words) < 3:
+        return None
+    for page, text, chunk_id in entries:
+        body = normalize(text)
+        for probe in (key, ' '.join(words[:5]), ' '.join(words[:4])):
+            if probe in body:
+                match = re.match(r'\s*\[(\d{1,3})\]', text or '')
+                return {'marker': int(match.group(1)) if match else None,
+                        'page': page, 'quote': _excerpt(text, probe),
+                        'chunk_id': chunk_id, 'text': text or ''}
+    return None
+
+
+def citation_contexts(document_id, marker, limit=4):
+    """正文里引用某条文献的句子，带上语境类型和同句引用数。
+
+    cited_together 是判断"应付式引用"的主要依据：一句话里并列引了 3 篇以上，
+    通常是罗列，没有对单篇的具体评价；只引 1-2 篇则往往有实际描述。
+    """
+    with connect() as con:
+        rows = con.execute(
+            "SELECT page, section, text FROM chunks WHERE document_id=? "
+            "AND COALESCE(kind,'paragraph') NOT IN ('reference','footer') ORDER BY page",
+            (document_id,)).fetchall()
+    hits = []
+    for row in rows:
+        for sentence in sentences(row['text']):
+            markers = _markers(sentence)
+            if marker not in markers:
+                continue
+            kind = 'mention'
+            if CONTRAST.search(sentence):
+                kind = 'contrast'
+            elif BASIS.search(sentence):
+                kind = 'basis'
+            elif DATA.search(sentence):
+                kind = 'data'
+            hits.append({'page': row['page'], 'section': row['section'],
+                         'quote': re.sub(r'\s+', ' ', sentence).strip()[:300],
+                         'kind': kind, 'cited_together': len(markers)})
+            if len(hits) >= limit:
+                return hits
+    return hits
+
+
+def author_year_probe(entry):
+    """作者-年份制（ACL / APA）的引用探测。
+
+    不是所有论文都用 [11] 这种数字引用：BERT 的参考文献就是按作者字母排序、
+    正文写 (Vaswani et al., 2017)。只做编号制会让这类论文全部判成"无法评估"，
+    功能等于没做。
+    """
+    first = re.split(r',', entry or '')[0]
+    first = re.split(r'\band\b', first)[0]
+    words = re.findall(r'[A-Z][\w\-\.]*', first)
+    years = [match.group(0) for match in AUTHOR_YEAR_YEAR.finditer(entry or '')]
+    if not words or not years:
+        return None
+    surname = words[-1].strip('.')
+    if len(surname) < 3:
+        return None
+    # 不能用 [^.]：正文引用写作 "Vaswani et al., 2017"，中间就有句点。
+    # 这里已经是单句范围（sentences() 切过），. 不会跨到别的句子。
+    pattern = re.compile(rf'\b{re.escape(surname)}\b.{{0,30}}?\b{years[0]}\b', re.I)
+    return {'surname': surname, 'year': years[0], 'pattern': pattern}
+
+
+def author_year_contexts(document_id, probe, limit=4):
+    with connect() as con:
+        rows = con.execute(
+            "SELECT page, section, text FROM chunks WHERE document_id=? "
+            "AND COALESCE(kind,'paragraph') NOT IN ('reference','footer') ORDER BY page",
+            (document_id,)).fetchall()
+    hits = []
+    for row in rows:
+        for sentence in sentences(row['text']):
+            if not probe['pattern'].search(sentence):
+                continue
+            kind = 'mention'
+            if CONTRAST.search(sentence):
+                kind = 'contrast'
+            elif BASIS.search(sentence):
+                kind = 'basis'
+            elif DATA.search(sentence):
+                kind = 'data'
+            hits.append({'page': row['page'], 'section': row['section'],
+                         'quote': re.sub(r'\s+', ' ', sentence).strip()[:300],
+                         'kind': kind,
+                         # 作者-年份制下"同句引了几篇"用年份出现次数近似
+                         'cited_together': max(1, len(AUTHOR_YEAR_YEAR.findall(sentence)))})
+            if len(hits) >= limit:
+                return hits
+    return hits
+
+
+def citation_weight(document_id, title):
+    """这条引用有多少含金量：实质引用 / 顺带提及 / 只列在参考文献表里。
+
+    官方赛题模块四要求"具备引用含金量筛选机制，自动剔除应付式引用"。
+    判据全部落在原文上，可核对：
+    - 正文从未引用该编号 → listed_only（最典型的应付式）；
+    - 正文引用但同句并列 3 篇以上、且无对比/承袭/数据语境 → passing；
+    - 其余 → substantive。
+    取不到编号时返回 unknown，不硬判——把"没法判断"说成"引用很弱"是另一种幻觉。
+    """
+    entries = reference_entries(document_id)
+    hit = entry_marker(entries, title)
+    if hit is None:
+        return {'weight': None, 'marker': None,
+                'why': '该论文参考文献区里没有找到这个标题，无法评估引用强度'}
+    marker = hit['marker']
+    if marker is None:
+        # 必须先取 quote：一个 reference chunk 里常挤着三四条文献，
+        # 用整块文本会提取到相邻条目的作者（实测拿到 "Sun 2018" 而不是 "Vaswani 2017"）。
+        probe = author_year_probe(hit.get('quote') or '')
+        if probe is None:
+            return {'weight': 'unknown', 'marker': None, 'entry_page': hit['page'],
+                    'quote': hit.get('quote', ''),
+                    'why': '参考文献条目既无编号、也提取不出作者与年份，无法与正文对上'}
+        contexts = author_year_contexts(document_id, probe)
+        scheme = f'作者-年份制（{probe["surname"]} {probe["year"]}）'
+    else:
+        contexts = citation_contexts(document_id, marker)
+        scheme = f'编号制（[{marker}]）'
+    if not contexts:
+        return {'weight': 'listed_only', 'marker': marker, 'entry_page': hit['page'],
+                'quote': hit.get('quote', ''), 'contexts': [],
+                'why': f'第 {hit["page"]} 页参考文献列出了它（{scheme}），但正文从未引用——'
+                       f'属于陈列式引用'}
+    substantive = [item for item in contexts
+                   if item['kind'] in ('contrast', 'basis') or item['cited_together'] <= 2]
+    cited_in = '、'.join(str(item['page']) for item in contexts[:3])
+    if substantive:
+        return {'weight': 'substantive', 'marker': marker, 'entry_page': hit['page'],
+                'quote': hit.get('quote', ''), 'contexts': contexts,
+                'why': f'正文第 {cited_in} 页有具体引用（{scheme}，语境 '
+                       f'{", ".join(i["kind"] for i in contexts[:3])}）'}
+    return {'weight': 'passing', 'marker': marker, 'entry_page': hit['page'],
+            'quote': hit.get('quote', ''), 'contexts': contexts,
+            'why': f'正文第 {cited_in} 页提到（{scheme}），但同句并列引用 '
+                   f'{contexts[0]["cited_together"]} 篇，且无对比/承袭语境——顺带提及'}
+
+
 def library_documents(exclude=()):
     with connect() as con:
         rows = con.execute(
@@ -189,6 +359,9 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
         successor = {**item, 'cites_target': hit.get('cited'),
                      'quote': hit.get('quote', ''), 'page': hit.get('page'),
                      'why': hit.get('why', '')}
+        # 引用了 ≠ 认真引用了。官方模块四要求剔除应付式引用，这里给每条边算含金量。
+        if hit.get('cited'):
+            successor['citation'] = citation_weight(item['document_id'], target['title'])
         # 命中的参考文献原文也要成为证据，否则前端"点原文"没有落脚点，
         # 用户只能看到一段我截出来的文字，无法跳到那篇论文的第 11 页核对。
         if hit.get('cited') and hit.get('chunk_id'):
@@ -214,11 +387,32 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
     elif not topic:
         note = '未提供 topic，因此没有检索库外候选；如需追到库外论文，先用 search_arxiv。'
 
+    # 官方模块五还要求"结合时间线自动排除已被后续论文解决的旧 idea"。判定本身放在
+    # future_work 里（引用图谱面板用的是同一套），这里只把结论贴到对应的开放问题上。
+    # 函数内导入：future_work 依赖本模块的 open_problems，模块级互相导入会成环。
+    from . import future_work
+    corpus = [{'id': document_id, 'title': target['title'], 'arxiv_id': target['arxiv_id']}]
+    corpus += [{'id': item['document_id'], 'title': item['title'], 'arxiv_id': item.get('arxiv_id')}
+               for item in successors]
+    judged = future_work.build(corpus, future_work.citers_from_successors(document_id, successors))
+    verdicts = {idea['quote']: idea for idea in judged['ideas']}
+    for item in problems:
+        item['status'] = verdicts.get(item['quote']) or {'verdict': 'unchecked', 'solved_by': [],
+                                                        'still_open_in': [], 'examined': [],
+                                                        'why': '这一条的信息词太少，无法与后续论文比对，不判。'}
+
     lines = [f'目标论文：《{target["title"]}》']
     if problems:
         lines.append('它自己留下的开放问题：')
+        marks = {'solved': '已被后续论文解决', 'open': '仍开放', 'unchecked': '无法判定'}
         for index, item in enumerate(problems, 1):
+            status = item['status']
             lines.append(f'  [{index}] 第 {item["page"]} 页「{item["cue"]}」：{item["quote"]}')
+            lines.append(f'      时间线：{marks[status["verdict"]]}（{status["why"]}）' if item.get('status')
+                         else f'      时间线：{marks["unchecked"]}')
+            for hit in status['solved_by']:
+                lines.append(f'      证据：《{hit["title"]}》（{hit["timeline"]}）第 {hit["page"]} 页：'
+                             f'{hit["quote"][:160]}')
     else:
         lines.append('原文里没有找到 future work / remains open 一类的自述，'
                      '不能替它编一个"开放问题"。')
@@ -226,7 +420,10 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
         lines.append('库内其他论文是否引用了它（依据是该论文参考文献区的原文）：')
         for item in successors:
             mark = {True: '引用', False: '未出现', None: '无法核对'}[item['cites_target']]
-            lines.append(f'  - 《{item["title"]}》 [{mark}]'
+            weight = (item.get('citation') or {}).get('weight')
+            tag = {'substantive': '｜实质引用', 'passing': '｜顺带提及',
+                   'listed_only': '｜仅列参考文献', 'unknown': '｜强度无法判定'}.get(weight, '')
+            lines.append(f'  - 《{item["title"]}》 [{mark}{tag}]'
                          + (f' 第 {item["page"]} 页：{item["quote"][:120]}' if item['quote'] else ''))
     if external:
         lines.append('库外候选（arXiv 检索，需下载正文才能取证）：')
@@ -234,13 +431,16 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
             lines.append(f'  - {hit.get("id")} {hit.get("title")}'
                          + ('（已在库中）' if hit.get('in_library') else ''))
     lines.append('注意：引用关系只说明"它读过这篇"，不等于"它解决了这个问题"。'
-                 '要判断是否解决，必须读那篇论文的正文，并给出原文依据。')
+                 '上面的"已解决"是按词面证据判的：后续论文正文里有一句成果句与这条方向共用'
+                 '至少两个实词（含一个成短语的重合），且之后再没有论文把它列为未来工作。'
+                 '判不准的地方一律写"无法判定"，并列出查过哪几篇 —— 证据和判法都在上面，可以人工推翻。')
     if note:
         lines.append(note)
 
     result = {'evidence': evidence,
               'lineage': {'target': target, 'open_problems': problems,
-                          'successors': successors, 'external': external, 'note': note},
+                          'successors': successors, 'external': external, 'note': note,
+                          'future_work': judged['summary']},
               'text': '\n'.join(lines)}
     if not problems:
         # 不写降级说明，模型会以为工具坏了、换个参数反复重试（实测连试 3 次）。

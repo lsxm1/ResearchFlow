@@ -141,6 +141,73 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(parse_decision(raw).action, 'finish')
 
 
+class CrossPaperBorrowingTest(unittest.TestCase):
+    """跨文献借用数字/设备口径，必须拒绝（外部评审点名的两处漏洞）。
+
+    旧实现的做法是：在**整个证据池**里找"哪条碰巧含有这些数字/这个口径"，
+    找到就把 refs 默默改过去并放行。结果是引用指向了另一篇论文——
+    用户点开看到的是 B 论文的表格，结论却写在 A 论文名下，错得看不出来。
+    修法：改指范围只能落在"已被引用的文献"内部，跨文献一律拒绝并说明在哪篇里。
+    """
+
+    BERT = [{'document_id': 'bert', 'title': 'BERT: Pre-training', 'page': 3, 'section': '3',
+             'text': 'Training of BERT was performed on 4 Cloud TPUs (16 TPU chips total).'}]
+    GPT3 = [{'document_id': 'gpt3', 'title': 'Language Models are Few-Shot Learners',
+             'page': 2, 'section': '2',
+             'text': 'We train a 175B parameter model on 1024 GPUs for 300B tokens.'}]
+    RESNET = [{'document_id': 'resnet', 'title': 'Deep Residual Learning', 'page': 4, 'section': '4',
+               'text': 'We train on 16 GPUs for 90 epochs using 8 V100 cards.'}]
+    BERT_SAME_PAPER = [{'document_id': 'bert', 'title': 'BERT: Pre-training', 'page': 5, 'section': '5',
+                        'text': 'The fine-tuning results are summarised in Table 1.'},
+                       {'document_id': 'bert', 'title': 'BERT: Pre-training', 'page': 9, 'section': '5.3',
+                        'text': 'BERT-Large was trained on 16 GPUs (64 cards).'}]
+
+    def _verdict(self, answer, refs, evidence):
+        run = AgentRun('q', {}, lambda a, b: '', ['bert'])
+        run.state.evidence = evidence
+        args = {'answer': answer, 'refs': refs, 'reason': ''}
+        verdict = run.critic(args)
+        return verdict, args, run
+
+    def test_number_from_another_paper_is_rejected(self):
+        """175B 是 GPT-3 的参数，不能说成 BERT 的。"""
+        verdict, _, run = self._verdict('BERT uses 175B parameters.', ['P1'], self.BERT + self.GPT3)
+        self.assertFalse(verdict['ok'], '跨文献借数字必须拒绝')
+        self.assertIn('另', verdict['why'] + '另一篇')  # 拒绝理由里要有具体线索
+        self.assertIn('175', verdict['why'])
+        self.assertEqual(run.state.audit[-1]['verdict'], 'reject_numbers_from_other_paper')
+
+    def test_number_from_another_paper_does_not_rewrite_refs(self):
+        """旧实现会把 refs 改到 GPT-3 那条并放行——这就是那个漏洞。"""
+        verdict, args, _ = self._verdict('BERT uses 175B parameters.', ['P1'], self.BERT + self.GPT3)
+        self.assertFalse(verdict['ok'])
+        self.assertEqual(args['refs'], ['P1'], '被拒绝的结论不能留下被改写的引用')
+
+    def test_number_from_the_same_paper_is_widened(self):
+        """同一篇论文的其它页有该数值：这是"引用指错页"，应当更正而不是拒绝。"""
+        evidence = [self.BERT_SAME_PAPER[0],
+                    {'document_id': 'bert', 'title': 'BERT: Pre-training', 'page': 7, 'section': '4',
+                     'text': 'BERT-Base has 110M parameters in total.'},
+                    self.BERT_SAME_PAPER[1]]
+        verdict, args, _ = self._verdict('BERT-Base has 110M parameters.', ['P1'], evidence)
+        self.assertTrue(verdict['ok'], verdict['why'])
+        self.assertEqual(args['refs'], ['P2'], '引用应指到真正写着 110M 的那一条')
+
+    def test_hardware_unit_from_another_paper_is_rejected(self):
+        """BERT 用的是 TPU，16 GPUs 只出现在 ResNet 那篇里。"""
+        verdict, _, run = self._verdict('BERT was trained on 16 GPUs.',
+                                        ['P1'], self.BERT + self.RESNET)
+        self.assertFalse(verdict['ok'], '跨文献借口径必须拒绝')
+        self.assertIn('Deep Residual Learning', verdict['why'], '拒绝理由要说明口径实际出现在哪篇论文里')
+        self.assertEqual(run.state.audit[-1]['verdict'], 'reject_hardware_from_other_paper')
+
+    def test_hardware_unit_from_same_paper_is_widened(self):
+        verdict, args, _ = self._verdict('BERT-Large was trained on 16 GPUs.', ['P1'],
+                                         self.BERT_SAME_PAPER)
+        self.assertTrue(verdict['ok'], verdict['why'])
+        self.assertEqual(args['refs'], ['P2'])
+
+
 class CriticBindingTest(unittest.TestCase):
     """裁判必须校验"答案—证据"的绑定，而不只是"数字出现过"。
 
@@ -150,11 +217,16 @@ class CriticBindingTest(unittest.TestCase):
     3. 标错 refs，靠别的证据里恰好有该数字通过，且引用未被更新
     """
 
-    BERT = [{'page': 3, 'section': '3',
+    # document_id 必须给：裁判的"改指范围"以文献身份为界（跨文献借数字一律拒绝），
+    # 真实证据一定带这个字段（retrieval.build_item）。缺了它测试就测不出这条边界。
+    BERT = [{'document_id': 'testbert', 'page': 3, 'section': '3',
              'text': 'Training of BERT was performed on 4 Cloud TPUs (16 TPU chips total).'}]
-    NO_NUM = [{'page': 3, 'section': '3', 'text': 'The model uses a bidirectional encoder.'}]
-    MISREF = [{'page': 5, 'section': '5', 'text': 'The fine-tuning results are shown in Table 1.'},
-              {'page': 9, 'section': '5.3', 'text': 'BERT-Large was trained on 16 Cloud TPUs (64 chips).'}]
+    NO_NUM = [{'document_id': 'testbert', 'page': 3, 'section': '3',
+               'text': 'The model uses a bidirectional encoder.'}]
+    MISREF = [{'document_id': 'testbert', 'page': 5, 'section': '5',
+               'text': 'The fine-tuning results are shown in Table 1.'},
+              {'document_id': 'testbert', 'page': 9, 'section': '5.3',
+               'text': 'BERT-Large was trained on 16 Cloud TPUs (64 chips).'}]
 
     def _verdict(self, answer, refs, evidence):
         run = AgentRun('q', {}, lambda a, b: '', ['testbert'])
@@ -526,8 +598,10 @@ class CriticRefsWriteBackTest(unittest.TestCase):
     """
 
     def test_final_refs_follow_critic_correction(self):
-        evidence = [{'page': 5, 'section': '5', 'text': 'The fine-tuning results are shown in Table 1.'},
-                    {'page': 9, 'section': '5.3', 'text': 'BERT-Large was trained on 16 Cloud TPUs (64 chips).'}]
+        evidence = [{'document_id': 'd1', 'page': 5, 'section': '5',
+                     'text': 'The fine-tuning results are shown in Table 1.'},
+                    {'document_id': 'd1', 'page': 9, 'section': '5.3',
+                     'text': 'BERT-Large was trained on 16 Cloud TPUs (64 chips).'}]
         tools = {'search_evidence': {'when': 'find', 'args': {'query': 'q'},
                                      'run': lambda args: {'evidence': evidence}}}
         run = AgentRun('q', tools, scripted(

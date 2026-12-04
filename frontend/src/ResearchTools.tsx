@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { UIEvent } from 'react';
 import { api, post } from './api';
+import { Bilingual } from './Bilingual';
 
 type OpenPaper = (id: string, page: number) => void;
 type Paper = {id: string; title: string; filename: string; page_count: number; status: string; archived: boolean};
@@ -45,10 +45,8 @@ export function Reading({papers, paperId, page, open, evidenceId, returnToTask, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const original = useRef<HTMLDivElement>(null);
-  const translated = useRef<HTMLDivElement>(null);
   const pageImage = useRef<HTMLImageElement>(null);
   const evidenceHighlight = useRef<HTMLSpanElement>(null);
-  const scrolling = useRef(false);
   const pageNumber = Math.max(1, Math.min(page, paper?.page_count || 1));
 
   function focusEvidence() {
@@ -126,18 +124,6 @@ export function Reading({papers, paperId, page, open, evidenceId, returnToTask, 
     finally {setBusy(false);}
   }
 
-  function sync(event: UIEvent<HTMLDivElement>, other: HTMLDivElement | null) {
-    if (scrolling.current || !other) return;
-    const source = event.currentTarget;
-    const available = source.scrollHeight - source.clientHeight;
-    if (available <= 0) return;
-    const target = source.scrollTop / available * (other.scrollHeight - other.clientHeight);
-    if (Math.abs(other.scrollTop - target) < 2) return;
-    scrolling.current = true;
-    other.scrollTop = target;
-    requestAnimationFrame(() => {scrolling.current = false;});
-  }
-
   function jumpReference(ref: Ref) {
     setReference(ref);
     setReturnPage(pageNumber);
@@ -163,8 +149,7 @@ export function Reading({papers, paperId, page, open, evidenceId, returnToTask, 
     <ErrorNote error={error}/>
     <div className="tool-actions">
       <button disabled={busy || !!job} onMouseDown={e => e.preventDefault()} onClick={() => void translateSelection()}>翻译划选</button>
-      <button disabled={busy || !!job} onClick={() => void queueTranslation(paper.id,pageNumber,pageNumber)}>翻译本页</button>
-      <button disabled={busy || !!job} onClick={() => void queueTranslation(paper.id,1,paper.page_count)}>翻译整篇</button>
+      <button disabled={busy || !!job} onClick={() => void queueTranslation(paper.id,1,paper.page_count)}>翻译整篇（用于导出）</button>
       <a href={`/api/read/${paper.id}/translation.md?language=${language}`}>导出已完成译文</a>
       <button onClick={() => void api<Structure>(`/read/${paper.id}/pages/${pageNumber}/structure`).then(setStructure).catch(e => setError(message(e)))}>查看页面结构</button>
     </div>
@@ -175,20 +160,20 @@ export function Reading({papers, paperId, page, open, evidenceId, returnToTask, 
       {structure.tables.map((table,i) => <Grid key={i} rows={table.rows}/>)}
       {structure.formula_candidates.map((item,i) => <pre key={i}>{item.text}</pre>)}
     </details>}
-    <div className="tool-columns">
-      <div><h3>PDF 原版与文本</h3><div className="read-scroll" ref={original} onScroll={event => sync(event, translated.current)}>
+    <div className="tool-columns reader-scan">
+      <div><h3>PDF 原版 · 第 {pageNumber} 页</h3><div className="read-scroll reader-scan-scroll" ref={original}>
         <div className="pdf-page">
           <img ref={pageImage} onLoad={focusEvidence} src={`/api/read/${paper.id}/pages/${pageNumber}/image`} alt={`原始 PDF 第 ${pageNumber} 页`}/>
           {data?.highlight && <span className="pdf-highlight" ref={evidenceHighlight} role="img" aria-label="原文证据位置"
             style={{left: `${data.highlight[0] * 100}%`, top: `${data.highlight[1] * 100}%`,
               width: `${data.highlight[2] * 100}%`, height: `${data.highlight[3] * 100}%`}}/>}
         </div>
-        <pre>{data?.text || '本页暂无可提取文本。'}</pre>
       </div></div>
-      <div><h3>{language === 'Chinese' ? '中文译文' : '学术英文译文'}</h3><div className="read-scroll" ref={translated} onScroll={event => sync(event, original.current)}>
-        <pre>{translation || data?.translation || '翻译任务完成后，译文会显示在这里。'}</pre>
-      </div></div>
+      <div><h3>本页原始提取文本</h3><div className="read-scroll reader-raw"><pre>{data?.text || '本页暂无可提取文本。'}</pre></div></div>
     </div>
+    <Bilingual docId={paper.id} start={pageNumber} end={pageNumber} language={language}
+      focusId={evidenceId} onOpenPage={target => {if (target !== pageNumber) open(paper.id, target);}}/>
+    {translation && <div className="tool-result"><p>{translation}</p><button onClick={() => setTranslation('')}>收起划选译文</button></div>}
     <div className="tool-actions">{data?.citations.map(label => {
       const item = index?.references.find(ref => ref.label === label);
       return item && <button key={label} onClick={() => jumpReference(item)}>引用 {label}</button>;
@@ -276,8 +261,15 @@ export function Discovery({open}: {open: OpenPaper}) {
   </section>;
 }
 
+type Idea = {document_id: string; title: string; page: number; quote: string; cue: string; timeline: string | null;
+  duplicates: number; terms: string[]; verdict: 'solved' | 'open' | 'unchecked'; why: string;
+  sources: {document_id: string; title: string; page: number; quote: string; arxiv_id: string; timeline: string | null}[];
+  solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[];
+  still_open_in: {document_id: string; title: string; page: number; timeline: string}[];
+  examined: {document_id: string; title: string; timeline: string}[]};
+
 type GraphData = {nodes: (Pick<Paper,'id'|'title'> & {rank: number})[]; edges: {source: string; target: string; page: number; quote: string}[];
-  overview: string[]; future_work: {document_id: string; page: number; quote: string; related: {document_id: string; title: string; page: number}[]}[]};
+  overview: string[]; ideas: Idea[]; summary: {raw: number; deduped: number; merged: number; solved: number; open: number; unchecked: number}; method: string};
 
 export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
   const [data,setData] = useState<GraphData>();
@@ -319,12 +311,36 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         <p>{edge.quote.slice(0,750)}</p><button onClick={() => open(edge.source,edge.page)}>核对第 {edge.page} 页</button>
       </details>)}
       {data.overview.map((line,i) => <p key={i}>{line}</p>)}
-      <h3>未来工作线索</h3>
-      {data.future_work.map((item,i) => <article className="tool-result" key={i}><p>{item.quote}</p>
-        <button onClick={() => open(item.document_id,item.page)}>原文第 {item.page} 页</button>
-        {item.related.map(related => <button key={related.document_id} onClick={() => open(related.document_id,related.page)}>后续引用：{related.title}</button>)}
-      </article>)}
-      {!data.future_work.length && <p>当前范围内未提取到明确的未来工作段落。</p>}
+      <h3>Future Work 创见（去重后按时间线消歧）</h3>
+      <p className="result-note">原文共 {data.summary.raw} 条自述方向，跨论文/跨版本去重后 {data.summary.deduped} 条：
+        {data.summary.solved} 条已被后续论文解决、{data.summary.open} 条仍开放、{data.summary.unchecked} 条无法判定。
+        {data.method}</p>
+      {data.ideas.map((item,i) => {
+        const tone = item.verdict === 'solved' ? 'cited' : item.verdict === 'open' ? 'unknown' : 'absent';
+        const label = item.verdict === 'solved' ? '已被解决' : item.verdict === 'open' ? '仍开放' : '无法判定';
+        return <article className="tool-result idea" key={i}>
+          <div className="lineage-head"><strong>{item.verdict === 'solved' && item.solved_by.length
+            ? `原提出：${item.title}（${item.timeline}）`
+            : `${item.title}（${item.timeline ?? '无编号'}）`}</strong>
+            <span className={`cite-badge ${tone}`}>{label}</span></div>
+          <blockquote>{item.quote}</blockquote>
+          <button onClick={() => open(item.document_id,item.page)}>原文第 {item.page} 页</button>
+          {!!item.duplicates && <span className="result-note">另有 {item.duplicates} 处提出同一方向。
+            {item.sources.filter(source => source.document_id !== item.document_id).map(source => {
+              // 同名通常是同一篇论文的另一个版本（v1/v7）。写成"另一篇"会让人以为有两篇论文在提同一件事。
+              const same = source.title.trim() === item.title.trim();
+              return <button key={source.document_id} onClick={() => open(source.document_id,source.page)}>
+                {same ? '同一论文另一版本' : source.title.slice(0,20)}（{source.timeline ?? '无编号'}）第 {source.page} 页</button>;
+            })}</span>}
+          <span className="result-note">{item.why}</span>
+          {item.solved_by.map(hit => <div key={hit.document_id}>
+            <blockquote><strong>{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0,240)}
+              <span className="result-note">共用词：{(hit.shared_phrases?.length ? hit.shared_phrases : hit.shared_terms ?? []).join('、')}</span></blockquote>
+            <button onClick={() => open(hit.document_id,hit.page)}>核对成果句</button>
+          </div>)}
+        </article>;
+      })}
+      {!data.ideas.length && <p>当前范围内未提取到明确的未来工作段落。</p>}
     </>}
   </section>;
 }

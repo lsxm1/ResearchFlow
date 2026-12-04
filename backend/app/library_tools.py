@@ -9,6 +9,7 @@ from .comparison_facts import MODEL_SIZE, PARAMETER_UNIT, normalized_evidence
 from .config import UPLOADS
 from .db import connect
 from .documents import words
+from . import future_work as future_work_tool
 
 REFERENCE_HEADING = re.compile(r'^\s*(?:\d+[.\s]+)?(?:references|bibliography|参考文献)\s*$', re.I | re.M)
 APPENDIX = re.compile(r'^\s*(?:appendix\b|[A-Z]\.\d+\s+)', re.I | re.M)
@@ -321,7 +322,6 @@ def citation_graph(doc_ids):
     records = [paper_and_pages(doc_id) for doc_id in dict.fromkeys(doc_ids)]
     nodes = [{'id': paper['id'], 'title': paper['title'], 'filename': paper['filename']} for paper, _ in records]
     edges = []
-    future_work = []
     for source, pages in records:
         refs = [(entry, normalize(entry['text'])) for entry in bibliography(pages)]
         for target, _ in records:
@@ -342,13 +342,6 @@ def citation_graph(doc_ids):
                     edges.append({'source': source['id'], 'target': target['id'], 'page': entry['page'],
                                   'quote': entry['text'][max(0, start-130):end+130].strip()})
                     break
-        for page in pages:
-            if len(future_work) >= 12:
-                break
-            match = re.search(r'\b(?:future work|future research|leave .{1,90} for future|plan to investigate)\b', page['text'], re.I)
-            if match:
-                start = max(0, match.start()-80)
-                future_work.append({'document_id': source['id'], 'page': page['page'], 'quote': page['text'][start:start+400].strip()})
     if nodes:
         neighbors = {node['id']: [] for node in nodes}
         for edge in edges:
@@ -365,8 +358,11 @@ def citation_graph(doc_ids):
             node['rank'] = round(rank[node['id']], 5)
         nodes.sort(key=lambda node: -node['rank'])
     titles = {node['id']: node['title'] for node in nodes}
-    for item in future_work:
-        item['related'] = [{'document_id': edge['source'], 'title': titles[edge['source']], 'page': edge['page']}
-                           for edge in edges if edge['target'] == item['document_id']]
+    # Future Work：提炼 → 跨论文/跨版本去重 → 按 arXiv 时间线判"是否已被后续论文解决"。
+    # 这里不能再用"页面上搜到 future work 就截 400 字"的做法 —— 那样同一件事在
+    # v1 与 v7 里各出现一次，且无法回答"后来有没有人做掉它"。
+    papers = [{'id': paper['id'], 'title': paper['title'], 'arxiv_id': paper['arxiv_id']}
+              for paper, _ in records]
+    future_work = future_work_tool.build(papers, future_work_tool.citers_from_edges(edges, papers))
     overview = [f"{titles[edge['source']]} 在参考文献中引用了 {titles[edge['target']]}。" for edge in edges[:12]]
-    return {'nodes': nodes, 'edges': edges, 'overview': overview, 'future_work': future_work}
+    return {'nodes': nodes, 'edges': edges, 'overview': overview, **future_work}

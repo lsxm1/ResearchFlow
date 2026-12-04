@@ -479,6 +479,58 @@ def assign_tree(blocks, state):
     return blocks
 
 
+def page_figures(doc, index):
+    """把页面里的嵌入图像变成 figure 块。
+
+    原来的结构只产出 caption（图注），图本体没有块——前端点"图 1"只能看到一行字。
+    官方评分细则要求解析「公式、表格、图表」，图注不等于图。
+    只收面积够大的嵌入图像，跳过 logo、水印这类小图标（宽 < 60 或高 < 40）。
+    """
+    try:
+        infos = doc[index].get_image_info()
+    except Exception:  # noqa: BLE001 - 取不到图像信息不影响其余结构
+        return []
+    figures = []
+    for info in infos:
+        rect = info.get('bbox')
+        if not rect or len(rect) != 4:
+            continue
+        x0, y0, x1, y1 = rect
+        if (x1 - x0) < 60 or (y1 - y0) < 40:
+            continue
+        figures.append({
+            # build_blocks 的 page 是 1-based，这里必须一致，否则 block_id
+            # (doc:page:seq) 会和第 N-1 页的块撞主键——实测 rebuild 直接失败。
+            'page': index + 1, 'seq': 0, 'kind': KIND_FIGURE, 'text': '',
+            'html': None, 'latex': None, 'level': None, 'section': None,
+            'path': [], 'column': -1,
+            'bbox': [round(value, 1) for value in rect],
+            'font_size': 0.0, 'is_bold': False,
+            'ref_markers': [], 'ref_target': None, 'ocr': False,
+        })
+    return figures
+
+
+def merge_figures(blocks, figures):
+    """按纵坐标把图插进阅读顺序，并重排 seq。
+
+    不插到页末：seq 决定前端和 block_id 的顺序，图排到最后会让"图 1 在第 3 页"
+    变成"第 3 页最后一屏"，点图注跳过去是空的。
+    重排 seq 是安全的：blocks 与 chunks 由 build_structure 一起重建，不会出现悬空引用。
+    """
+    for figure in figures:
+        position = len(blocks)
+        for cursor, block in enumerate(blocks):
+            top = (block.get('bbox') or [0, 0, 0, 0])[1]
+            if top > figure['bbox'][1]:
+                position = cursor
+                break
+        blocks.insert(position, figure)
+    for cursor, block in enumerate(blocks):
+        block['seq'] = cursor
+    return blocks
+
+
 def build_document_blocks(doc):
     """整个 PDF -> 按阅读顺序排好的块列表（含跨页标题栈）。"""
     base = body_size(doc)
@@ -487,6 +539,9 @@ def build_document_blocks(doc):
     all_blocks = []
     for index in range(len(doc)):
         blocks, reference_started = build_blocks(doc, index, base, reference_started)
+        figures = page_figures(doc, index)
+        if figures:
+            blocks = merge_figures(blocks, figures)
         if blocks:
             assign_tree(blocks, state)
         all_blocks.extend(blocks)

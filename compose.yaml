@@ -1,12 +1,16 @@
 services:
   researchflow:
     build: .
+    # 不能只绑 127.0.0.1：评委在远程服务器 / WSL 里部署时，从宿主机之外的
+    # 浏览器访问不到。对外暴露时请同时设置 RF_DEMO_PASSWORD（见 README）。
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${RF_PORT:-8000}:8000"
     volumes:
       - researchflow-data:/data
     environment:
-      RF_MODEL_MODE: ${RF_MODEL_MODE:-disabled}
+      # 留空表示按 base_url/模型名/key 是否配齐自动推断；
+      # 显式写 disabled 才强制走"无模型调用"的证据检索模式（现场断网演示用）。
+      RF_MODEL_MODE: ${RF_MODEL_MODE:-}
       RF_MODEL_BASE_URL: ${RF_MODEL_BASE_URL:-}
       RF_MODEL_NAME: ${RF_MODEL_NAME:-}
       RF_MODEL_API_KEY: ${RF_MODEL_API_KEY:-}

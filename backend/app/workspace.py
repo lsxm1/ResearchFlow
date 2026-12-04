@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import agent, arxiv, authoring, discovery, library_tools
+from . import agent, arxiv, authoring, bilingual, discovery, library_tools
 from .comparison import local_paper
 from .db import connect
 from .documents import PDF_POOL
@@ -100,6 +100,42 @@ class TranslationRange(BaseModel):
 def require_model():
     if not authoring.model_enabled():
         raise HTTPException(409, '请先在后端配置可用的模型服务。')
+
+
+@router.get('/read/{doc_id}/aligned')
+def aligned_reading(doc_id: str, start: int = Query(1, ge=1), end: int | None = Query(None, ge=1),
+                    language: Literal['Chinese', 'English'] = 'Chinese'):
+    """中英对照段（按块对齐）。返回的 segments 两侧共用 id，前端按 index 对齐渲染。
+
+    这个接口不需要模型：没有译文时状态是 pending，右侧显示原文并标注"待翻译"，
+    双栏同步滚动仍然可用（对齐是结构层保证的，不是模型保证的）。
+    """
+    row = check_page(doc_id, start)
+    end = min(max(start, end or start), row['page_count'])
+    if end - start >= 20:
+        raise HTTPException(422, '单次对照最多 20 页，请缩小范围。')
+    return bilingual.segments(doc_id, start, end, language)
+
+
+class AlignedRange(BaseModel):
+    start: int = Field(ge=1)
+    end: int | None = Field(default=None, ge=1)
+    language: Literal['Chinese', 'English'] = 'Chinese'
+    limit: int = Field(default=bilingual.BATCH_LIMIT, ge=1, le=bilingual.BATCH_LIMIT)
+
+
+@router.post('/read/{doc_id}/aligned/translate')
+def aligned_translate(doc_id: str, body: AlignedRange):
+    """翻一批待译块。前端循环调用直到 remaining 归零，用于显示进度。
+
+    为什么不做成后台任务：对照阅读是交互动作，用户盯着这一页等；
+    一次请求只翻 limit 个块（默认 12），失败自动折半降级，
+    不会出现"点了翻译、进度条走 30 秒、最后整页失败"的情况。
+    """
+    row = check_page(doc_id, body.start)
+    require_model()
+    end = min(max(body.start, body.end or body.start), row['page_count'])
+    return bilingual.translate_pending(doc_id, body.start, end, body.language, body.limit)
 
 
 @router.post('/read/{doc_id}/translate', status_code=202)
@@ -373,11 +409,24 @@ def lineage_report(task, base_url):
              f"- 《{target['title']}》"
              + (f" · arXiv:{target['arxiv_id']}" if target.get('arxiv_id') else '')]
     if box.get('open_problems'):
+        # 变量名不能叫 marks：下面"后来者是否读过它"用的是引用三态的 marks，
+        # 同名覆盖会让 True 查不到，所有已引用的边都被写成「无法核对」。
+        states = {'solved': '已被后续论文解决', 'open': '仍开放', 'unchecked': '无法判定'}
         lines.extend(('', '## 它自己留下的遗留问题'))
         for index, item in enumerate(box['open_problems'], 1):
-            lines.append(f"{index}. 第 {item['page']} 页 · 原文措辞「{item['cue']}」")
+            status = item.get('status') or {}
+            lines.append(f"{index}. 第 {item['page']} 页 · 原文措辞「{item['cue']}」"
+                         f" · **{states.get(status.get('verdict'), '无法判定')}**")
             lines.append(f"   > {item['quote']}")
             lines.append(f"   - [原文 · 第 {item['page']} 页]({link(target['document_id'], item['page'])})")
+            if status.get('why'):
+                lines.append(f"   - 判定依据：{status['why']}")
+            for hit in status.get('solved_by') or []:
+                lines.append(f"   - 解决证据：《{hit['title']}》（{hit['timeline']}）第 {hit['page']} 页"
+                             f"共用语 {('、'.join(hit.get('shared_phrases') or hit.get('shared_terms') or []))}")
+                lines.append(f"     > {hit['quote']}")
+            for item_link in status.get('examined') or []:
+                lines.append(f"   - 已核对正文：《{item_link['title']}》（{item_link['timeline']}）")
     else:
         lines.extend(('', '## 它自己留下的遗留问题',
                       '原文里没有找到 future work / remains open 一类的自述。'))
@@ -397,7 +446,9 @@ def lineage_report(task, base_url):
         lines.extend(f"- arXiv:{item['id']} · {item['title']}" for item in box['external'])
     lines.extend(('', '## 判读说明',
                   '引用只说明这篇论文读过目标论文，不等于它解决了其中任何一个遗留问题。',
-                  '判断"是否解决"必须对照被引论文的正文，并给出原文依据。'))
+                  '「已解决」是按词面证据判的：后续论文正文里有一句成果句与这条方向共用至少两个实词'
+                  '（含一个成短语的重合），且之后再没有论文把它列为未来工作；判不准写「无法判定」。',
+                  '每条结论都附提出句与成果句原文，可以人工推翻。'))
     lines.extend(('', '## 执行记录',
                   *[f"- {event['tool']} · {event['message']}" for event in task['events']]))
     return '\n'.join(lines) + '\n'

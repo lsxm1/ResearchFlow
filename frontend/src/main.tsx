@@ -2,9 +2,10 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, post } from './api';
 import { Discovery, Graph, Reading, Writing } from './ResearchTools';
+import { VersionDiff } from './VersionDiff';
 import './style.css';
 
-type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; file_url: string; error?: string; version?: number; archived: boolean};
+type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; file_url: string; error?: string; version?: number; arxiv_id?: string | null; archived: boolean};
 // score 为可选：决策循环的工具（读章节、抽表格）不产生 BM25 分数，
 // 章节归属则来自版面结构。前端不能假设这两者一定存在。
 type Evidence = {id: string; document_id: string; title?: string; filename?: string; page: number; text: string; bbox?: number[]; score?: number | null; section?: string | null; kind?: string | null; block_id?: string | null; file_url?: string; source?: 'native' | 'ocr'; table?: {caption: string; row: number; column: number; heading: string; model?: string}};
@@ -17,23 +18,24 @@ type Comparison = {
   rows: {key: string; label: string; cells: ComparisonCell[]}[];
   findings?: {label: string; text: string; citations: Citation[]}[];
 };
-type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string};
+type IdeaStatus = {verdict: 'solved' | 'open' | 'unchecked'; why: string; solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[]; still_open_in: {document_id: string; title: string; page: number; timeline: string}[]; examined: {document_id: string; title: string; timeline: string}[]};
+type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string; status?: IdeaStatus}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string; future_work?: {raw: number; deduped: number; merged: number; solved: number; open: number; unchecked: number}};
 type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
 const statuses: Record<string, string> = {queued: '等待解析', parsing: '解析中', ready: '可检索', partial: '部分页面需OCR', needs_ocr: '需要OCR', failed: '失败'};
 const views = {
-  workspace: '文献与任务', reading: '联动阅读', discovery: '检索与追踪',
+  workspace: '文献与任务', reading: '联动阅读', versions: '版本对比', discovery: '检索与追踪',
   graph: '引用图谱', writing: '写作与绘图', roadmap: '模块计划',
 } as const;
 type View = keyof typeof views;
 const roadmap = [
-  ['01', '文献入库与解析', '基础版', '批量上传、OCR、正文相似提醒、目录与页面结构候选。'],
+  ['01', '文献入库与解析', '增强版', '批量上传、OCR、正文相似提醒、目录与页面结构候选。同一论文多版本（v1/v7）自动识别，逐句差异对比：按句子而非块对齐，参考文献整体重编号不计入修订。'],
   ['02', '证据问答与对比', '基础版', '按问题选对比字段、补查证据缺口、原文溯源。模型摘要需配置服务。'],
-  ['03', '联动阅读与翻译', '基础版', '原版预览、目录和引用跳转。划选与整篇翻译需配置模型。'],
+  ['03', '联动阅读与翻译', '增强版', '中英对照按结构块一一对齐，两侧双向同步滚动（不按整页百分比）；译文逐段校验数字与语种，图表块原位裁图。划选与整篇翻译需配置模型。'],
   ['04', '论文搜索与追踪', '基础版', 'arXiv 搜索导入、定期刷新主题、推荐理由和反馈。'],
-  ['05', '引用图谱与综述', '基础版', '引用证据、局域 PageRank、简述和未来工作线索。'],
+  ['05', '引用图谱与综述', '增强版', '引用证据、局域 PageRank、简述；Future Work 按句提炼、跨论文与跨版本去重，按 arXiv 时间线判定是否已被后续论文解决，判不准的写「无法判定」并列出查过哪几篇。'],
   ['06', '写作与图表', '基础版', '带引用提纲、CSV 图表和图注、Mermaid 与 Matplotlib 脚本。'],
 ];
 
@@ -63,15 +65,26 @@ function SourceExcerpt({source, quote, openEvidence, title}: {source: Evidence; 
 
 function LineageMap({lineage, evidence, openEvidence}: {lineage: Lineage; evidence: Evidence[]; openEvidence: (source: Evidence) => void}) {
   const tone = (value: boolean | null) => value === true ? ['已引用', 'cited'] : value === null ? ['无法核对', 'unknown'] : ['未出现', 'absent'];
+  // 三态只用颜色 + 文案区分，不做隐藏：判不了的那条也要留在面板上，否则等于把"没查到"说成"没有了"。
+  const ideaTone = (status?: IdeaStatus) => !status ? ['未判定', 'absent']
+    : status.verdict === 'solved' ? ['已被解决', 'cited'] : status.verdict === 'open' ? ['仍开放', 'unknown'] : ['无法判定', 'absent'];
   return <section className="lineage">
     <div className="output-title"><h3>论文脉络</h3><span>{lineage.open_problems.length} 个遗留问题</span></div>
-    <p className="result-note">遗留问题取自原文，点页码可核对；引用关系取自那篇论文参考文献区的原文，不来自外部引用数据库。</p>
+    <p className="result-note">遗留问题取自原文，点页码可核对；"是否已被后续论文解决"按 arXiv 时间线判断，附成果句与共用词，可人工推翻。</p>
     <div className="lineage-target"><strong>{lineage.target.title}</strong>{lineage.target.arxiv_id && <span className="result-note">arXiv:{lineage.target.arxiv_id}</span>}</div>
-    {lineage.open_problems.map((item, index) => <article className="claim" key={index}>
-      <strong>遗留问题 {index + 1} · 原文措辞「{item.cue}」</strong>
-      <blockquote>{item.quote}</blockquote>
-      <span className="result-note">第 {item.page} 页{item.section ? ` · ${item.section} 节` : ''}</span>
-    </article>)}
+    {lineage.open_problems.map((item, index) => {
+      const [label, state] = ideaTone(item.status);
+      return <article className="claim" key={index}>
+        <div className="lineage-head"><strong>遗留问题 {index + 1} · 原文措辞「{item.cue}」</strong><span className={`cite-badge ${state}`}>{label}</span></div>
+        <blockquote>{item.quote}</blockquote>
+        <span className="result-note">第 {item.page} 页{item.section ? ` · ${item.section} 节` : ''}</span>
+        {item.status?.why && <span className="result-note">{item.status.why}</span>}
+        {item.status?.solved_by.map(hit => <blockquote key={hit.document_id}>
+          <strong>{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0, 220)}
+          <span className="result-note">共用词：{(hit.shared_phrases?.length ? hit.shared_phrases : hit.shared_terms ?? []).join('、')}</span>
+        </blockquote>)}
+      </article>;
+    })}
     {!!lineage.successors.length && <div className="lineage-row">
       <h4>后来者是否读过它</h4>
       <ul className="lineage-list">{lineage.successors.map(item => {
@@ -365,6 +378,7 @@ function App() {
       {view === 'reading' ? <Reading papers={readable} paperId={current} page={page} open={openReading} evidenceId={readingSource}
         returnToTask={taskPosition ? () => navigate('workspace') : undefined}
         returnLabel={task?.result?.comparison ? '返回对比' : '返回任务'}/>
+        : view === 'versions' ? <VersionDiff papers={readable} open={openReading}/>
         : view === 'discovery' ? <Discovery open={openPaper}/>
         : view === 'graph' ? <Graph ids={scopedPapers} open={openReading}/>
         : view === 'writing' ? <Writing ids={scopedPapers}/>

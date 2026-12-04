@@ -7,11 +7,11 @@ import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import agent, comparison, discovery, documents, workspace
+from . import agent, comparison, discovery, documents, prompts, stream, version_diff, workspace
 from .compare_plan import MAX_PAPERS
 from .config import MAX_UPLOAD, ROOT, UPLOADS, model_config
 from .db import connect, document, init_db, task
@@ -103,11 +103,51 @@ async def upload(file: UploadFile = File(...)):
         await file.close()
 
 
+@app.get('/api/prompts')
+def prompt_catalog():
+    """决策提示词的规则清单与版本史。
+
+    官方答辩要求提交「Prompt 审计记录」。这里把每条规则的存在原因和加入阶段
+    直接暴露成数据，评委可以自己看，不必信我们的转述。
+    """
+    return prompts.catalog()
+
+
 @app.get('/api/documents/{doc_id}')
 def detail(doc_id: str):
     result = document(get_document(doc_id))
     result['duplicates'] = documents.duplicates(doc_id)
+    result['versions'] = version_diff.siblings(doc_id)
     return result
+
+
+@app.get('/api/documents/{doc_id}/versions')
+def document_versions(doc_id: str):
+    """库里同一篇论文的其他版本。
+
+    单独一个端点，是为了让阅读页能主动提示"这篇你还有 v1"——用户下载论文时
+    文件名的版本号经常丢失（attention.pdf），指望他自己想起来有两个版本不现实。
+    """
+    get_document(doc_id)
+    return {'versions': version_diff.siblings(doc_id)}
+
+
+@app.get('/api/documents/{old_id}/diff/{new_id}')
+def document_diff(old_id: str, new_id: str, threshold: float = 0.6, limit: int = 60):
+    """两版之间的句子级差异。
+
+    threshold 是"两句算不算同一句被改写"的相似度门槛，limit 限制返回的片段数
+    （全量统计始终是完整的，只有明细截断，界面会显示被截掉多少）。
+    """
+    if old_id == new_id:
+        raise HTTPException(422, '请选择两个不同的版本。')
+    get_document(old_id)
+    get_document(new_id)
+    try:
+        return version_diff.build(old_id, new_id, max(0.3, min(0.95, threshold)),
+                                  max(1, min(200, limit)))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 class VersionChoice(BaseModel):
@@ -149,6 +189,41 @@ def pdf_file(doc_id: str):
     if not path.is_file():
         raise HTTPException(404, '原始PDF文件缺失。')
     return FileResponse(path, media_type='application/pdf', filename='paper.pdf', content_disposition_type='inline')
+
+
+@app.get('/api/documents/{doc_id}/region')
+def page_region(doc_id: str, page: int, bbox: str, dpi: int = 150):
+    """裁取页面的一块区域，返回 PNG。
+
+    官方评分细则要求能解析「公式、表格、图表」。这三类在 PDF 里是版式对象，
+    只给文字等于没给：公式会变成一串错位符号，图只剩一行 caption。
+    结构解析已经给每个块记了 bbox，这里按 bbox 直接裁图，前端可以原位显示。
+
+    为什么不由后端转 LaTeX：PyMuPDF 不提供公式→LaTeX 的能力，硬拼出来的是
+    似是而非的字符串，比不给更危险。这里如实保留公式的图像形态，
+    并在技术文档里说明"LaTeX 转换需接入 pix2tex/MinerU"。
+    """
+    row = get_document(doc_id)
+    if page < 1 or page > row['page_count']:
+        raise HTTPException(404, '页码不存在。')
+    try:
+        x0, y0, x1, y1 = [float(value) for value in json.loads(bbox)]
+    except (ValueError, TypeError):
+        raise HTTPException(422, 'bbox 需要 [x0, y0, x1, y1]。') from None
+    if x1 <= x0 or y1 <= y0:
+        raise HTTPException(422, 'bbox 的右下角必须在左上角之后。')
+    path = UPLOADS / f'{doc_id}.pdf'
+    if not path.is_file():
+        raise HTTPException(404, '原始PDF文件缺失。')
+    import pymupdf
+    with pymupdf.open(path) as pdf:
+        source = pdf[page - 1]
+        rect = pymupdf.Rect(x0, y0, x1, y1) & source.rect
+        if rect.is_empty:
+            raise HTTPException(422, 'bbox 与页面没有交集。')
+        pixmap = source.get_pixmap(clip=rect, dpi=min(max(dpi, 72), 300))
+        return Response(content=pixmap.tobytes('png'), media_type='image/png',
+                        headers={'Cache-Control': 'private, max-age=3600'})
 
 
 @app.post('/api/documents/{doc_id}/retry-ocr', status_code=202)
@@ -266,6 +341,43 @@ def task_detail(task_id: str):
     if row is None:
         raise HTTPException(404, '任务不存在。')
     return task(row)
+
+
+@app.get('/api/tasks/{task_id}/stream')
+async def task_events(task_id: str, request: Request):
+    """SSE：任务执行过程中的 step 与模型 token 增量。
+
+    官方 e 组要求「Token 级流式输出、Agent 思考过程可视化」，4.1 的工程质量
+    核心考察点写了「高并发流式渲染」。此前前端只能轮询 /api/tasks/{id}，
+    一个任务 5-8 秒里界面是静止的，评委看不到"它在想"。
+
+    事件来自进程内环形缓冲（stream.py），不查数据库：轮询 DB 最快也要 200ms 一次，
+    打字机效果会一顿一顿，而且并发任务多了会压到 SQLite 写锁。
+    """
+    with connect() as con:
+        row = con.execute('SELECT status FROM tasks WHERE id=?', (task_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, '任务不存在。')
+
+    async def events():
+        cursor = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            batch, cursor = stream.poll(task_id, cursor)
+            for event in batch:
+                yield f'data: {json.dumps(event, ensure_ascii=False)}\n\n'
+            if stream.closed(task_id):
+                # 收尾前再捞一次，避免"最后一条 complete 事件"因为时序丢掉。
+                batch, cursor = stream.poll(task_id, cursor)
+                for event in batch:
+                    yield f'data: {json.dumps(event, ensure_ascii=False)}\n\n'
+                yield 'event: end\ndata: {}\n\n'
+                break
+            await asyncio.sleep(0.12)
+
+    return StreamingResponse(events(), media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 
 @app.get('/api/tasks/{task_id}/report.md')

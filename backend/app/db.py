@@ -9,6 +9,18 @@ TRANSLATION_SCHEMA = '''CREATE TABLE IF NOT EXISTS translations (
     PRIMARY KEY(document_id, page, language)
 )'''
 
+# 块级译文：中英对照阅读要按块对齐，所以译文也必须按块存。
+# source_hash 记的是翻译时原文的指纹——文献换了版本（v1→v7）后原文会变，
+# 旧译文不能继续冒充新版本的译文，按 hash 判定为 stale 重新翻译。
+BLOCK_TRANSLATION_SCHEMA = '''CREATE TABLE IF NOT EXISTS block_translations (
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    block_id TEXT NOT NULL, language TEXT NOT NULL,
+    source_hash TEXT NOT NULL, text TEXT NOT NULL,
+    warning TEXT, model TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY(document_id, block_id, language)
+)'''
+
 
 @contextmanager
 def connect():
@@ -105,6 +117,7 @@ def init_db():
             con.execute('DROP TABLE translations_legacy')
         else:
             con.execute(TRANSLATION_SCHEMA)
+        con.execute(BLOCK_TRANSLATION_SCHEMA)
 
 
 def document(row):
