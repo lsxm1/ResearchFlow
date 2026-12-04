@@ -10,3 +10,4 @@ data/
 *.egg-info/
 .cache/
 *.tsbuildinfo
+data_test/
