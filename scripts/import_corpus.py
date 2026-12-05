@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 
 import httpx  # noqa: E402
-
 from app import arxiv  # noqa: E402
 from app.comparison import wait_for_document  # noqa: E402
 from app.config import VERIFY  # noqa: E402

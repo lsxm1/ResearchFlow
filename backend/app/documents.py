@@ -7,6 +7,7 @@ import re
 import sqlite3
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
 
 import pymupdf
@@ -276,6 +277,27 @@ def parse_document(doc_id: str):
             log.exception('Cannot even record failure state for %s', doc_id)
 
 
+def table_plain_text(raw_html):
+    """把表格的 HTML 压成可检索的纯文本。
+
+    为什么需要：表格块解析后 `text` 是空的，内容只存在 `html` 字段里。而建索引时
+    "空文本跳过"，于是表格从不进入 chunks —— **参数量、BLEU 这类几乎只出现在表格里的
+    数字，检索永远命中不了**。实测 12 道事实题里，Transformer base/big 参数量两组
+    （模型决策版与固定流程版）全部失败，根因在这里，不是检索算法的问题。
+
+    格式按 `单元格 | 单元格` 一行行铺开，保留行边界：这样"第 3 行第 10 列是 65M"
+    在文本里还有位置感，比整块拍平更容易被检索命中后定位。
+    """
+    if not raw_html:
+        return ''
+    text = re.sub(r'</t[dh]\s*>', ' | ', raw_html, flags=re.I)
+    text = re.sub(r'</tr\s*>', '\n', text, flags=re.I)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = unescape(text)
+    lines = [' '.join(line.split()) for line in text.split('\n')]
+    return '\n'.join(line for line in lines if line.strip(' |'))
+
+
 def build_structure(doc_id: str):
     """解析完成后重建版面结构并写 blocks 表，同时补齐 chunks 的 block_id/section。
 
@@ -297,6 +319,11 @@ def build_structure(doc_id: str):
             con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
             for block in blocks:
                 block_id = f"{doc_id}:{block['page']}:{block['seq']}"
+                # 表格块解析出来只有 html、text 是空的。不补这一步，表格就进不了
+                # chunks（下面"空文本跳过"会把它滤掉），参数量一类只写在表里的
+                # 数字就永远检索不到。
+                if block['kind'] == 'table' and not (block.get('text') or '').strip():
+                    block['text'] = table_plain_text(block.get('html'))
                 con.execute(
                     '''INSERT INTO blocks(id,document_id,page,seq,kind,text,html,latex,level,section,path,
                                          column_no,bbox,font_size,is_bold,ref_markers,ref_target,ocr)
