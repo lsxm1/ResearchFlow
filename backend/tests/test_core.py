@@ -293,15 +293,44 @@ class CoreTests(unittest.TestCase):
         self.client.post(path, json={'keep_id': old, 'archive_id': new}).raise_for_status()
         self.assertTrue(self.client.get(f'/api/documents/{new}').json()['archived'])
 
-    def test_scanned_pdf_cannot_silently_answer_without_ocr(self):
-        response = self.client.post('/api/documents', files={'file': ('scan.pdf', self.scan, 'application/pdf')})
-        doc_id = response.json()['document']['id']
-        result = wait_for(self.client, f'/api/documents/{doc_id}', 'status', {'needs_ocr','failed'})
+    def test_scanned_pdf_declines_to_answer_without_ocr(self):
+        """OCR 不可用时，扫描件必须明说自己没读出来，而不是拿空文本去回答。
+
+        这条用例以前是"只要上传扫描件就是 needs_ocr"，OCR 修好之后它会假失败——
+        所以现在显式把 OCR 能力关掉，测的仍是原来那件事：**没有识别能力时的诚实降级**。
+        """
+        from app import documents
+
+        with patch.object(documents, 'ocr_available', return_value=False):
+            response = self.client.post('/api/documents', files={'file': ('scan.pdf', self.scan, 'application/pdf')})
+            doc_id = response.json()['document']['id']
+            result = wait_for(self.client, f'/api/documents/{doc_id}', 'status', {'needs_ocr', 'failed'})
         self.assertEqual(result['status'], 'needs_ocr')
         self.assertEqual(result['text_pages'], 0)
-        self.assertEqual(result['ocr_pages'], 1)
-        result = self.client.post('/api/tasks', json={'question':'GPU hardware?', 'document_ids':[doc_id]})
+        # 语义区分：scan_pages 是"没有文本层的页"，ocr_pages 是"识别成功的页"。
+        self.assertEqual(result['scan_pages'], 1)
+        self.assertEqual(result['ocr_pages'], 0)
+        result = self.client.post('/api/tasks', json={'question': 'GPU hardware?', 'document_ids': [doc_id]})
         self.assertEqual(result.status_code, 409)
+
+    @unittest.skipUnless(__import__('app.documents', fromlist=['ocr_available']).ocr_available(),
+                         '需要 tessdata/eng.traineddata 才能验证识别链路')
+    def test_scanned_pdf_is_indexed_when_ocr_available(self):
+        """OCR 可用时，同一张扫描页要真的被读出来、能回答问题，并标注来源是识别。
+
+        状态必须是 ready 而不是 partial：这一页确实没有文本层，但**已经被识别出来了**，
+        没有留下读不到的内容。partial 要留给"识别失败、有页真的空着"的那种情况，
+        否则用户每次打开一份扫描件都会看到"部分页面未识别"的警告，而其实全读到了。
+        """
+        response = self.client.post('/api/documents', files={'file': ('scan.pdf', self.scan, 'application/pdf')})
+        doc_id = response.json()['document']['id']
+        result = wait_for(self.client, f'/api/documents/{doc_id}', 'status', {'partial', 'ready', 'failed'})
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['scan_pages'], 0)
+        self.assertEqual(result['ocr_pages'], 1)
+        page = self.client.get(f'/api/documents/{doc_id}/pages/1').json()
+        self.assertEqual(page['source'], 'ocr')
+        self.assertIn('silently', page['text'].lower())
 
     def test_retrieval_preserves_page_and_exact_original_text(self):
         doc_id = self.upload_ready()
@@ -634,6 +663,32 @@ class CoreTests(unittest.TestCase):
         result = self.client.post('/api/documents', files={'file':('fake.pdf',b'not a PDF','application/pdf')})
         self.assertEqual(result.status_code, 415)
         self.assertEqual(self.client.get('/api/documents/unknown/file').status_code, 404)
+
+    def test_database_error_is_not_reported_as_corrupt_pdf(self):
+        """数据库写失败不能翻译成"文件损坏"。
+
+        实测撞过一次 `attempt to write a readonly database`（两个进程同写一个 WAL 库），
+        旧代码一律回"请检查文件是否损坏"，用户会去查一个完好无损的 PDF。
+        这里把数据库错误和文件错误分开验，防止以后又合并回一条笼统文案。
+        """
+        import sqlite3
+
+        from app import documents
+        from app.db import connect
+
+        response = self.client.post('/api/documents', files={'file': ('scan.pdf', self.scan, 'application/pdf')})
+        doc_id = response.json()['document']['id']
+        wait_for(self.client, f'/api/documents/{doc_id}', 'status', {'ready', 'partial', 'needs_ocr', 'failed'})
+        # 抢占条件是 queued/needs_ocr/partial/failed，先摆回可解析状态再注入故障。
+        with connect() as con:
+            con.execute("UPDATE documents SET status='failed', error=NULL WHERE id=?", (doc_id,))
+        with patch('app.documents.pymupdf.open',
+                   side_effect=sqlite3.OperationalError('attempt to write a readonly database')):
+            documents.parse_document(doc_id)
+        row = self.client.get(f'/api/documents/{doc_id}').json()
+        self.assertEqual(row['status'], 'failed')
+        self.assertIn('数据库', row['error'])
+        self.assertNotIn('损坏', row['error'])
 
     @unittest.skip(LEGACY_PIPELINE)
     def test_second_followup_reaches_the_answer_and_records_validation(self):

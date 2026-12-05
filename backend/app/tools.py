@@ -99,6 +99,16 @@ def _canonical_field(name: str) -> str:
     return text
 
 
+def catalog() -> list[dict]:
+    """工具清单（名称、用途、参数），给界面与答辩展示用。
+
+    刻意从 `make_tools` 里生成而不是另维护一份：两边各写一遍的时候，
+    加了工具忘了改清单，界面上就会写着"6 个工具"而实际能调 7 个。
+    """
+    specs = make_tools([], arxiv_search=lambda *_a, **_k: [], arxiv_fetch=lambda *_a, **_k: None)
+    return [{'name': name, 'when': spec['when'], 'args': spec['args']} for name, spec in specs.items()]
+
+
 def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, question: str = ''):
     """构造工具集。document_ids 为空时只保留检索类工具。"""
     doc_ids = list(document_ids)
@@ -393,6 +403,32 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
         topic = str(args.get('topic') or '').strip() or None
         return lineage.build(target, other_ids=others, topic=topic, arxiv_search=arxiv_search)
 
+    def lookup_metadata(args):
+        """查外部权威元数据：被引次数、发表 venue、DOI、开放获取地址。
+
+        这条工具存在的意义不是"再多一个数据源"，而是把**外部 API 调用**变成可观测的一步：
+        模型可以拿它判断一篇论文该不该读、值不值得引用，前端 trace 里也能看到
+        "它为了回答这个问题，真的去问了 OpenAlex/Crossref"。
+        """
+        from . import scholar
+        doc_id = _resolve_doc(args.get('document_id'), doc_ids)
+        title = str(args.get('title') or '').strip() or None
+        doi = str(args.get('doi') or '').strip() or None
+        arxiv_id = str(args.get('arxiv_id') or '').strip() or None
+        if doc_id and not (title or doi or arxiv_id):
+            with connect() as con:
+                row = con.execute('SELECT title, arxiv_id FROM documents WHERE id=?', (doc_id,)).fetchone()
+            if row:
+                title = row['title']
+                arxiv_id = arxiv_id or (row['arxiv_id'] or None)
+        result = scholar.lookup(title=title, doi=doi, arxiv_id=arxiv_id)
+        if result.get('metadata'):
+            result['summary'] = scholar.describe(result['metadata'])
+            # 元数据不是原文证据，不能混进 evidence 列表（会污染答案的溯源），
+            # 但必须给模型一段可读文本，否则它拿到的是一坨 JSON、等于没看见。
+            result['text'] = '外部元数据：' + result['summary']
+        return result
+
     return {
         'search_evidence': {
             'when': '在已入库论文中检索原文片段（最常用，找证据从它开始）',
@@ -434,5 +470,13 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
                      'other_ids': '可选，要检查是否引用了它的论文 id 列表；不填则查库内全部',
                      'topic': '可选，追库外候选时的英文检索词（如 local attention long sequence）'},
             'run': trace_lineage,
+        },
+        'lookup_metadata': {
+            'when': ('要判断一篇论文在学术界的份量（被引次数、发表在哪里、有没有开放获取版本）时用它。'
+                     '它调的是库外的 OpenAlex / Crossref，不是本地文献库——所以它给的只是指标，'
+                     '不能当正文证据用。库里论文直接填 document_id 即可。'),
+            'args': {'document_id': '可选，库内论文 id（自动用它的标题去查）',
+                     'title': '可选，论文标题', 'doi': '可选', 'arxiv_id': '可选，如 1706.03762'},
+            'run': lookup_metadata,
         },
     }

@@ -4,12 +4,13 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pymupdf
 from . import structure
-from .config import TESSDATA, UPLOADS
+from .config import OCR_LANG, TESSDATA, UPLOADS
 from .db import connect, write_guard
 
 log = logging.getLogger(__name__)
@@ -48,29 +49,65 @@ def fingerprint(text: str) -> set[int]:
             for i in range(max(0, len(tokens) - 3))}
 
 
+def ocr_status():
+    """OCR 能力与缺失原因。
+
+    之前只有一句 `ocr_available() -> bool`：缺语言包时它返回 False，解析流程悄悄把
+    扫描页判成 `needs_ocr`，除了日志里一条 warning 没有任何地方能看出"这台机器 OCR
+    根本没开"。扫描件是官方测试用例之一（3.2），静默降级等于现场翻车。
+    所以这里把"能不能用、用什么语言、缺什么"一起返回，界面和 /api/health 都读它。
+    """
+    available = (TESSDATA / 'eng.traineddata').is_file()
+    reason = None
+    if not available:
+        reason = f'缺少语言包：{TESSDATA / "eng.traineddata"}'
+    return {
+        'available': available,
+        'language': OCR_LANG,
+        'tessdata': str(TESSDATA),
+        'reason': reason,
+    }
+
+
 def ocr_available():
-    return (TESSDATA / 'eng.traineddata').is_file()
+    return ocr_status()['available']
+
+
+def ocr_textpage(page):
+    """按统一参数取 OCR 文本层。
+
+    解析和结构重建各要一次，两处必须用同一套 dpi/语言参数，否则"解析时识别出来的
+    文字"和"重建结构时看到的文字"会是两份不同的结果，锚点对不上原文。
+    """
+    area = max(page.rect.width * page.rect.height, 1)
+    dpi = min(150, int(72 * math.sqrt(4_000_000 / area)))
+    if dpi < 36:
+        raise RuntimeError('页面尺寸过大，OCR 降采样后分辨率不足。')
+    return page.get_textpage_ocr(language=OCR_LANG, dpi=dpi, full=True, tessdata=str(TESSDATA))
 
 
 def extract_blocks(page, use_ocr):
+    """拆出这一页的文本块。
+
+    source 三态：`native` 有文本层 / `ocr` 靠识别补出来 / `scan` 无文本层且没能识别。
+    `scan` 是必须保留的：它决定这篇文献要不要在界面上标注"部分页面未识别"，
+    也决定 `/api/health` 的 OCR 告警有没有意义。
+    """
     blocks = [block for block in page.get_text('blocks', sort=True) if block[6] == 0]
     text = '\n'.join(block[4] for block in blocks)
     needs_ocr = len(text.strip()) < 20 and bool(page.get_image_info())
     if needs_ocr and use_ocr:
-        # Keep the raster under four megapixels, including unusually large PDF pages.
-        area = max(page.rect.width * page.rect.height, 1)
-        dpi = min(150, int(72 * math.sqrt(4_000_000 / area)))
-        if dpi >= 36:
-            try:
-                textpage = page.get_textpage_ocr(language='eng', dpi=dpi, full=True, tessdata=str(TESSDATA))
-                recognized = page.get_text('blocks', textpage=textpage, sort=True)
-                recognized = [block for block in recognized if block[6] == 0]
-                recognized_text = '\n'.join(block[4] for block in recognized)
-                if len(recognized_text.strip()) >= 20:
-                    return recognized, recognized_text, 'ocr', False
-            except RuntimeError:
-                log.warning('OCR failed on PDF page %s', page.number + 1, exc_info=True)
-    return blocks, text, 'native', needs_ocr
+        try:
+            textpage = ocr_textpage(page)
+            recognized = page.get_text('blocks', textpage=textpage, sort=True)
+            recognized = [block for block in recognized if block[6] == 0]
+            recognized_text = '\n'.join(block[4] for block in recognized)
+            if len(recognized_text.strip()) >= 20:
+                return recognized, recognized_text, 'ocr', True
+            log.warning('OCR produced too little text on PDF page %s', page.number + 1)
+        except (RuntimeError, ValueError):
+            log.warning('OCR failed on PDF page %s', page.number + 1, exc_info=True)
+    return blocks, text, ('scan' if needs_ocr else 'native'), needs_ocr
 
 
 def arxiv_page_title(page):
@@ -126,13 +163,25 @@ def parse_document(doc_id: str):
             row = con.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
             if row is None:
                 return
-            con.execute("UPDATE documents SET status='parsing', error=NULL, processed_pages=0, text_pages=0, ocr_pages=0 WHERE id=?", (doc_id,))
+            # 原子抢占，而不是先查后改：同一篇文献可能被两条路径同时触发解析
+            # （上传后自动解析 + 用户点"重新识别"，或脚本里重复 submit）。
+            # 两个解析线程同时往 pages 写同一页，会直接撞 UNIQUE(document_id,page)
+            # 并把文档判成 failed——实测 541 页合成文档第一次就撞上了。
+            claimed = con.execute(
+                "UPDATE documents SET status='parsing', error=NULL, processed_pages=0, "
+                "text_pages=0, ocr_pages=0, scan_pages=0 "
+                "WHERE id=? AND status IN ('queued','needs_ocr','partial','failed')", (doc_id,)).rowcount
+        if not claimed:
+            log.info('Skip parse for %s: another run owns it', doc_id)
+            return
+        with connect() as con:
             con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM blocks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM pages WHERE document_id=?', (doc_id,))
         signature = set()
         text_pages = 0
         ocr_pages = 0
+        scan_pages = 0
         use_ocr = ocr_available()
         with pymupdf.open(UPLOADS / f'{doc_id}.pdf') as pdf:
             if pdf.needs_pass:
@@ -144,9 +193,19 @@ def parse_document(doc_id: str):
                 con.execute('UPDATE documents SET page_count=? WHERE id=?', (count, doc_id))
             for index in range(count):
                 page = pdf[index]
-                blocks, text, source, needs_ocr = extract_blocks(page, use_ocr)
+                blocks, text, source, _scan = extract_blocks(page, use_ocr)
                 text_pages += int(len(text.strip()) >= 20)
-                ocr_pages += int(needs_ocr)
+                # ocr_pages 记"识别成功的页"，scan_pages 记"识别失败、真的没读到字的页"。
+                # 两者分开才说得出"3 页是扫描页，其中 2 页识别成功、1 页失败"。
+                # 注意不能拿 need_ocr 累加 scan_pages：那会把 OCR 成功的页也算成失败，
+                # 30 页全识别成功却报 partial（实测踩过）。
+                ocr_pages += int(source == 'ocr')
+                scan_pages += int(source == 'scan')
+                # 每 10 页收缩一次 MuPDF 的位图缓存。OCR 每页要渲染一张约 4MP 的位图，
+                # 释放 Python 侧对象并不会让 MuPDF 的 store 松手——实测 30 页就涨 391 MB
+                # （65→456），主动 shrink 后回落到 72 MB。不调它，扫描件页数一多就 OOM。
+                if (index + 1) % 10 == 0:
+                    pymupdf.TOOLS.store_shrink(100)
                 # Keep at most 4096 bottom hashes, rather than holding an entire book in memory.
                 signature.update(fingerprint(text))
                 signature = set(sorted(signature)[:4096])
@@ -165,7 +224,7 @@ def parse_document(doc_id: str):
                             # 这里显式写列名，避免以后加列再次破坏插入。
                             con.execute('INSERT INTO chunks(id,document_id,page,text,bbox) VALUES (?,?,?,?,?)',
                                         (chunk_id, doc_id, index+1, block[4][start:start+1400], json.dumps(list(block[:4]))))
-                    con.execute('UPDATE documents SET processed_pages=?, text_pages=?, ocr_pages=? WHERE id=?', (index+1, text_pages, ocr_pages, doc_id))
+                    con.execute('UPDATE documents SET processed_pages=?, text_pages=?, ocr_pages=?, scan_pages=? WHERE id=?', (index+1, text_pages, ocr_pages, scan_pages, doc_id))
                     if index == 0:
                         match = re.search(r'arXiv:\s*(\d{4}\.\d{4,5})v(\d+)', text, re.I)
                         # Use PDF metadata / text, never the uploaded filename, for version hints.
@@ -179,7 +238,9 @@ def parse_document(doc_id: str):
                                       title=CASE WHEN arxiv_id IS NOT NULL AND title!=filename THEN title ELSE ? END,
                                       arxiv_id=COALESCE(arxiv_id,?), version=COALESCE(version,?) WHERE id=?''',
                                     (title[:240], match[1] if match else None, int(match[2]) if match else None, doc_id))
-            status = 'needs_ocr' if text_pages == 0 else ('partial' if ocr_pages else 'ready')
+            # 有扫描页就算 partial：OCR 出来的文本质量与原生文本层不同，
+            # 界面上要能说"这几页是识别来的"，这对引用锚点的可信度是实质信息。
+            status = 'needs_ocr' if text_pages == 0 else ('partial' if scan_pages else 'ready')
             with connect() as con:
                 con.execute('UPDATE documents SET status=?, signature=? WHERE id=?',
                             (status, json.dumps(sorted(signature)), doc_id))
@@ -187,9 +248,27 @@ def parse_document(doc_id: str):
     except Exception as exc:
         log.exception('PDF extraction failed for %s', doc_id)
         # Do not expose server filesystem paths or internal tracebacks to the browser.
-        message = str(exc) if isinstance(exc, ValueError) else 'PDF解析失败，请检查文件是否损坏。'
-        with connect() as con:
-            con.execute("UPDATE documents SET status='failed', error=? WHERE id=?", (message, doc_id))
+        #
+        # 数据库错误必须和"PDF 坏了"分开说。实测撞过一次 `attempt to write a readonly
+        # database`（两个进程同时写同一个 WAL 库、其中一个被强杀后 -shm 留在锁定态），
+        # 旧代码把它翻译成"请检查文件是否损坏"——文件完好无损，用户会白折腾一遍。
+        if isinstance(exc, sqlite3.OperationalError):
+            detail = str(exc).lower()
+            if 'readonly' in detail or 'locked' in detail:
+                message = '数据库正被另一个进程写入，本次解析未完成，请稍后重试。'
+            else:
+                message = '数据库写入失败，本次解析未完成，请稍后重试。'
+        elif isinstance(exc, ValueError):
+            message = str(exc)
+        else:
+            message = 'PDF解析失败，请检查文件是否损坏。'
+        # 写错误状态本身也可能失败（原因正是 readonly），那样异常会逃出线程池，
+        # 文档永远卡在 parsing。所以这一步单独兜底：写不进去只能记日志。
+        try:
+            with connect() as con:
+                con.execute("UPDATE documents SET status='failed', error=? WHERE id=?", (message, doc_id))
+        except sqlite3.Error:
+            log.exception('Cannot even record failure state for %s', doc_id)
 
 
 def build_structure(doc_id: str):
@@ -199,8 +278,12 @@ def build_structure(doc_id: str):
     但它不是主流程的必需品。所以这里单独一步、失败只记日志，不把整个解析判为失败。
     """
     try:
+        with connect() as con:
+            rows = con.execute('SELECT page, source FROM pages WHERE document_id=?', (doc_id,)).fetchall()
+        ocr_pages = {row['page'] for row in rows if row['source'] == 'ocr'}
         with pymupdf.open(UPLOADS / f'{doc_id}.pdf') as pdf:
-            blocks, base_size = structure.build_document_blocks(pdf)
+            blocks, base_size = structure.build_document_blocks(
+                pdf, ocr_pages=ocr_pages, textpage_factory=ocr_textpage)
         if not blocks:
             return 0
         # 每个块切成 ≤1100 字符的检索段，段 id 用 block_id#k 回溯到结构块
@@ -230,10 +313,36 @@ def build_structure(doc_id: str):
                                  json.dumps(block.get('bbox') or []), block_id,
                                  block.get('section'), block['kind']))
         log.info('Structure built for %s: %s blocks', doc_id, len(blocks))
+        _backfill_title(doc_id, blocks)
         return len(blocks)
     except Exception:  # noqa: BLE001 - 结构重建失败不能让整篇文献不可用
         log.warning('Structure rebuild failed for %s', doc_id, exc_info=True)
         return 0
+
+
+def _backfill_title(doc_id: str, blocks):
+    """用结构层判出的主标题回填文档标题。
+
+    扫描件在解析阶段拿不到标题：`arxiv_page_title()` 读的是原生文本层（空的），
+    退化成"第一行非空文本"，实测会把 arXiv 竖排水印的碎片 `SS` 当成标题，
+    文献列表上就显示一篇叫 "SS" 的论文。结构重建之后已经能靠版面位置认出真标题，
+    这里补一次。
+    """
+    titles = [block['text'].strip() for block in blocks
+              if block['kind'] == structure.KIND_TITLE and (block.get('text') or '').strip()]
+    if not titles:
+        return
+    candidate = titles[0][:240]
+    if len(candidate) < 12 or not re.search(r'[a-z]', candidate):
+        return
+    with connect() as con:
+        row = con.execute('SELECT title, filename FROM documents WHERE id=?', (doc_id,)).fetchone()
+        if row is None:
+            return
+        current = (row['title'] or '').strip()
+        # 只覆盖"明显没读出来"的标题：等于文件名、太短、或没有小写字母（水印碎片）。
+        if current == row['filename'] or len(current) < 12 or not re.search(r'[a-z]', current):
+            con.execute('UPDATE documents SET title=? WHERE id=?', (candidate, doc_id))
 
 
 def body_similarity(a, b):

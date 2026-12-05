@@ -132,6 +132,10 @@ def init_db():
         columns = {column['name'] for column in con.execute('PRAGMA table_info(pages)')}
         if 'source' not in columns:
             con.execute("ALTER TABLE pages ADD COLUMN source TEXT NOT NULL DEFAULT 'native'")
+        # 扫描页数：与 ocr_pages（识别成功的页）分开记，才能说清"3 页扫描、2 页识别成功"。
+        columns = {column['name'] for column in con.execute('PRAGMA table_info(documents)')}
+        if 'scan_pages' not in columns:
+            con.execute('ALTER TABLE documents ADD COLUMN scan_pages INTEGER NOT NULL DEFAULT 0')
         # 旧库的 chunks 没有结构关联列。旧数据留空即可，检索按无结构路径降级。
         columns = {column['name'] for column in con.execute('PRAGMA table_info(chunks)')}
         if 'block_id' not in columns:

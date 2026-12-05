@@ -2,6 +2,21 @@
 @media(min-width:1700px){main{padding:0 45px}.workspace{grid-template-columns:275px minmax(450px,1fr) 400px;gap:20px}.panel{min-height:730px}.paper-title{font-size:13px}.task-compose textarea{font-size:12px}.evidence p{font-size:12px}}
 @media(max-width:1250px){.nav{width:165px;padding:25px 12px}.brand{font-size:14px}.brand small{font-size:9px}main{padding:0 18px}.workspace{grid-template-columns:205px minmax(280px,1fr)}.agent{grid-column:1/-1;min-height:350px;height:auto;max-height:900px}.agent .task-output{max-height:650px}.panel-heading{padding:13px}.roadmap{grid-template-columns:repeat(2,1fr)}h1{font-size:22px}}
 @media(max-width:760px){.app{display:block}.nav{position:static;height:auto;width:100%;padding:15px;flex-direction:row;align-items:center;gap:8px}.brand{margin-right:auto;font-size:14px}.brand-symbol{font-size:25px}.brand small,.nav-label,.nav-bottom{display:none}.nav-item{font-size:10px;padding:8px}.nav-item span{display:none}main{padding:0 12px}header{height:55px}.mode-badge{font-size:8px;padding:6px}.page-heading{padding:22px 0}.page-heading p{font-size:10px;line-height:1.8}.phase{display:none}h1{font-size:20px}.workspace{display:flex;flex-direction:column;gap:12px}.panel{min-height:0;height:auto}.library{max-height:400px}.paper-list{max-height:230px}.reader{height:620px}.agent{max-height:none}.task-output{max-height:700px}.roadmap{grid-template-columns:1fr}footer{font-size:8px;line-height:1.8;flex-direction:column}.page-heading .eyebrow{font-size:8px}}
+/* 扫描件标记：让它出现在文献列表里，而不是只留在服务端日志。
+   列表上必须一眼看出"这篇有 N 页是识别出来的"，否则引用锚点的可信度无从判断。 */
+.scan-chip{font-size:9px;padding:4px 6px;border-radius:4px;background:#eef4e6;color:#5c7a44;white-space:nowrap}
+.scan-chip.warn{background:#fff0e2;color:#9d6840}
+.reader-note.warn-note{background:#fdf0e2;color:#94653c}
+/* 工具链一览：Function Calling 这一项没法用截图证明，就用"清单来自后端实注册"来证明。 */
+.toolchain{margin-bottom:22px;padding:20px;background:#fff;border:1px solid #dfe6d9;border-radius:9px}
+.toolchain-head{display:flex;justify-content:space-between;align-items:baseline;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+.toolchain-head h2{font-size:14px;font-weight:600;margin:0}
+.toolchain-head p{font-size:10px;color:#8c978f;margin:0;max-width:520px;line-height:1.7}
+.tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px}
+.tool-grid article{border:1px solid #e8eede;border-radius:6px;padding:11px;background:#fafcf6}
+.tool-grid code{font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#31573e;background:#eef3e4;padding:2px 5px;border-radius:3px}
+.tool-grid p{font-size:10px;color:#66765c;line-height:1.75;margin:8px 0 0}
+.tool-grid small{font-size:9px;color:#9aa78f;display:block;margin-top:6px}
 
 .compare-form summary { cursor: pointer; font-size: 11px; color: #31573e; }
 .compare-form label { margin-top: 10px; }

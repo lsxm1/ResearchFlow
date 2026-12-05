@@ -7,7 +7,7 @@ import { CiteReader } from './CiteReader';
 import { ReproNote } from './ReproNote';
 import './style.css';
 
-type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; file_url: string; error?: string; version?: number; arxiv_id?: string | null; archived: boolean};
+type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; scan_pages?: number; ocr_pages?: number; file_url: string; error?: string; version?: number; arxiv_id?: string | null; archived: boolean};
 // score 为可选：决策循环的工具（读章节、抽表格）不产生 BM25 分数，
 // 章节归属则来自版面结构。前端不能假设这两者一定存在。
 type Evidence = {id: string; document_id: string; title?: string; filename?: string; page: number; text: string; bbox?: number[]; score?: number | null; section?: string | null; kind?: string | null; block_id?: string | null; file_url?: string; source?: 'native' | 'ocr'; table?: {caption: string; row: number; column: number; heading: string; model?: string}};
@@ -23,10 +23,11 @@ type Comparison = {
 type IdeaStatus = {verdict: 'solved' | 'partial' | 'open' | 'unchecked'; why: string; covers?: {wanted: string[]; covered: string[]}; solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[]; still_open_in: {document_id: string; title: string; page: number; timeline: string}[]; examined: {document_id: string; title: string; timeline: string}[]};
 type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string; status?: IdeaStatus}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string; future_work?: {raw: number; deduped: number; merged: number; solved: number; partial: number; open: number; unchecked: number}};
 type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage}};
-type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
+type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean;
+  ocr?: {available: boolean; language: string; tessdata: string; reason?: string | null}};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
-const statuses: Record<string, string> = {queued: '等待解析', parsing: '解析中', ready: '可检索', partial: '部分页面需OCR', needs_ocr: '需要OCR', failed: '失败'};
+const statuses: Record<string, string> = {queued: '等待解析', parsing: '解析中', ready: '可检索', partial: '含OCR页', needs_ocr: '需要OCR', failed: '失败'};
 const views = {
   workspace: '文献与任务', reading: '联动阅读', versions: '版本对比', discovery: '检索与追踪',
   graph: '引用图谱', writing: '写作与绘图', roadmap: '模块计划',
@@ -190,6 +191,8 @@ function App() {
   const [question, setQuestion] = useState('What hardware and training schedule were used?');
   const [targetPaper, setTargetPaper] = useState('');
   const [health, setHealth] = useState<Health | null>(null);
+  // 工具链清单：不是静态文案，来自 /api/tools，与后端实际注册的工具同源。
+  const [toolList, setToolList] = useState<{name: string; when: string; args: Record<string, string>}[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskId, setTaskId] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -260,6 +263,15 @@ function App() {
     }
     return () => {active = false;};
   }, [current, page, readerMode, paper?.processed_pages, paper?.status]);
+
+  useEffect(() => {
+    if (view !== 'roadmap' || toolList.length) return;
+    let active = true;
+    api<{tools: typeof toolList}>('/tools')
+      .then(d => {if (active) setToolList(d.tools || []);})
+      .catch(() => {});
+    return () => {active = false;};
+  }, [view, toolList.length]);
 
   function openPaper(id: string, targetPage = 1) {
     setCurrent(id); setPage(targetPage); setPageInput(String(targetPage)); setView('workspace');
@@ -388,14 +400,32 @@ function App() {
         : view === 'discovery' ? <Discovery open={openPaper}/>
         : view === 'graph' ? <Graph ids={scopedPapers} open={openReading}/>
         : view === 'writing' ? <Writing ids={scopedPapers}/>
-        : view === 'roadmap' ? <section className="roadmap">{roadmap.map(([num, title, state, desc]) => <article className="module-card" key={num}><span className="module-number">{num}</span><span className="state">{state}</span><h2>{title}</h2><p>{desc}</p></article>)}</section>
+        : view === 'roadmap' ? <>
+          {!!toolList.length && <section className="toolchain">
+            <div className="toolchain-head">
+              <h2>Agent 可调用的工具链 · {toolList.length}</h2>
+              <p>清单与后端实际注册的工具同源。标「外部 API」的会真的发出网络请求，不是本地查表。</p>
+            </div>
+            <div className="tool-grid">{toolList.map(t => <article key={t.name}>
+              <code>{t.name}</code>
+              <p>{t.when}</p>
+              {t.args && <small>{Object.keys(t.args).join(' · ')}</small>}
+            </article>)}</div>
+          </section>}
+          <section className="roadmap">{roadmap.map(([num, title, state, desc]) => <article className="module-card" key={num}><span className="module-number">{num}</span><span className="state">{state}</span><h2>{title}</h2><p>{desc}</p></article>)}</section>
+        </>
         : <div className="workspace">
         <section className="panel library"><div className="panel-heading"><div><h2>文献库 <span className="count">{activePapers.length}</span></h2><p>勾选文献，限定任务证据范围</p></div></div>
           <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple aria-label="上传PDF文件" onChange={e => void upload(e.target.files)} hidden/>
           <button className="upload" disabled={uploading || !health} onClick={() => fileInput.current?.click()}><span>＋</span>{uploading ? '上传中…' : '导入 PDF 文献'}<small>可多选 · 每份最多50MB</small></button>
           <div className="paper-list">{!papers.length ? <div className="empty small"><span>▧</span><h3>研究从一篇论文开始</h3><p>上传你的PDF，解析进度会显示在这里。</p></div> : activePapers.map(p => <article className={`paper ${current === p.id ? 'selected' : ''}`} key={p.id}>
             <div className="paper-top"><input type="checkbox" aria-label={`将${p.filename}加入任务`} checked={selected.includes(p.id)} disabled={!['ready','partial'].includes(p.status)} onChange={e => setSelected(s => e.target.checked ? [...s, p.id] : s.filter(x => x !== p.id))}/><button className="paper-title" onClick={() => openPaper(p.id)} title={p.title}>{p.title}</button></div>
-            <div className="filename" title={p.filename}>{p.filename}</div><div className="paper-meta"><span className={`state ${p.status}`}>{statuses[p.status] || p.status}</span><span>{p.page_count ? `${p.processed_pages}/${p.page_count}页` : '排队中'}</span></div>
+            <div className="filename" title={p.filename}>{p.filename}</div><div className="paper-meta"><span className={`state ${p.status}`}>{statuses[p.status] || p.status}</span><span>{p.page_count ? `${p.processed_pages}/${p.page_count}页` : '排队中'}</span>
+              {!!p.scan_pages && <span className={`scan-chip ${p.ocr_pages === p.scan_pages ? '' : 'warn'}`}
+                title={`${p.scan_pages} 页没有文本层；其中 ${p.ocr_pages ?? 0} 页通过 OCR 识别出文字`}>
+                {p.ocr_pages === p.scan_pages ? `OCR ${p.scan_pages} 页` : `OCR ${p.ocr_pages ?? 0}/${p.scan_pages} 页`}
+              </span>}
+            </div>
             {['queued','parsing'].includes(p.status) && <progress max={p.page_count || 1} value={p.processed_pages} aria-label="解析进度"/>}
             {p.error && <p className="inline-error">{p.error}</p>}
             <div className="paper-actions"><button onClick={() => openPaper(p.id)}>打开原文 ↗</button><button onClick={() => void remove(p.id)} aria-label={`删除${p.filename}`}>移除</button></div>
@@ -426,11 +456,17 @@ function App() {
               </div>
             </div>)}
             <ReproNote doc={paper.id}/>
-            {['needs_ocr', 'partial'].includes(paper.status) && <div className="reader-note">
-              {health?.ocr_available
-                ? <>仍有页面需要识别。 <button onClick={() => void retryOcr(paper.id)}>重新进行 OCR ↗</button></>
-                : '仍有页面需要OCR。运行 setup-ocr.ps1 准备本地英文识别数据。'}
-            </div>}
+            {['needs_ocr', 'partial'].includes(paper.status) && (() => {
+              const scans = paper.scan_pages ?? 0;
+              const recognized = paper.ocr_pages ?? 0;
+              const lost = Math.max(0, scans - recognized);
+              if (!lost) return null;
+              return <div className={`reader-note${lost ? ' warn-note' : ''}`}>
+                {health?.ocr_available
+                  ? <>{scans ? `共 ${scans} 页没有文本层，其中 ${lost} 页未识别出文字。` : '本 PDF 没有文本层，尚未识别。'} <button onClick={() => void retryOcr(paper.id)}>进行 OCR ↗</button></>
+                  : <>本 PDF 有 {lost} 页没有文本层，且 OCR 未就绪：{health?.ocr?.reason || '缺少语言包'}。运行 setup-ocr.ps1 后重启后端再试。</>}
+              </div>;
+            })()}
             {readerMode === 'text' && pageFromOcr && <div className="reader-note">本页文本来自 OCR，关键数字请对照 PDF 核实。</div>}
             {readerMode === 'pdf' ? <div className="reader-preview" key={`${current}:${page}`}>
               {['ready', 'partial', 'needs_ocr'].includes(paper.status)

@@ -40,6 +40,7 @@ CALL_LABELS = {
     'compare_papers': '逐字段对比',
     'search_arxiv': '查 arXiv',
     'trace_lineage': '追溯脉络',
+    'lookup_metadata': '查学术元数据',
     'finish': '作答',
     'synthesize': '系统兜底合成',
     'finalize': '预算收尾',
@@ -667,6 +668,10 @@ class AgentRun:
             trigger = '从表格里抽数值' if not args.get('page') else f'抽第 {args["page"]} 页的表格'
         elif action == 'trace_lineage':
             trigger = '追溯这篇论文自己留下的开放问题与后续引用'
+        elif action == 'lookup_metadata':
+            target = str(args.get('title') or args.get('arxiv_id') or args.get('doi')
+                         or args.get('document_id') or '').strip()
+            trigger = f'调库外元数据（OpenAlex/Crossref）：{target[:36] or "未指明目标"}'
         elif action == 'finish':
             trigger = '上一版答案被裁判打回，本步按反馈重答' if self.state.feedback else '依据已收集的证据作答'
         elif action in ('synthesize', 'finalize'):
@@ -695,6 +700,11 @@ class AgentRun:
         lineage = result.get('lineage') if isinstance(result, dict) else None
         if isinstance(lineage, dict):
             effects.append(f'开放问题 {len(lineage.get("open_problems") or [])} 条')
+        metadata = result.get('metadata') if isinstance(result, dict) else None
+        if isinstance(metadata, dict) and metadata.get('title'):
+            cited = metadata.get('cited_by')
+            effects.append(f"外部元数据：{metadata.get('source') or '外部库'}"
+                           + (f"，被引 {cited} 次" if cited is not None else ''))
         if isinstance(result, dict) and result.get('degraded'):
             effects.append(f'降级：{str(result["degraded"])[:60]}')
         if not effects:
@@ -1128,7 +1138,10 @@ class AgentRun:
                                  + ' ' + str(result.get('text') or ''))
             if decision.args.get('query'):
                 self._last_query = str(decision.args['query'])[:120]
-            if len(self.state.evidence) == before:
+            # 没有新证据算空转，但"工具明确返回了一段文本"不算——查外部元数据本来就不产出
+            # 原文证据，只看证据条数会把它误判成空转，连续两次就把任务停掉。
+            if len(self.state.evidence) == before and not (
+                    isinstance(result, dict) and result.get('text')):
                 idle_rounds += 1
                 if idle_rounds >= 2:
                     self.state.status = 'budget_exhausted'

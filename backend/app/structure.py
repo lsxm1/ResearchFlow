@@ -12,11 +12,14 @@ v1 的做法是 `page.get_text('blocks')` 直接拼字符串，丢掉了栏号�
 3. 标题层级不靠字号绝对值（Attention 论文的正文字号是 10.0/10.1/9.9 三档，只差 0.1pt），
    而靠「编号正则 + 加粗 + 相对字号」三者投票。
 """
+import logging
 import re
 from collections import Counter
 from statistics import median
 
 import pymupdf
+
+log = logging.getLogger(__name__)
 
 KIND_TITLE = 'title'
 KIND_HEADING = 'heading'
@@ -35,7 +38,10 @@ MATH_FONT = re.compile(r'(CMMI|CMSY|CMEX|MSBM|Math|MTExtra|Euclid)', re.I)
 # 若按"含数学字体"判定，整页作者列表都会被误判成公式。
 EUROSTILE = re.compile(r'^(E[A-Z]{2}\d{3}|SFTT\d{4})', re.I)
 CITATION = re.compile(r'\[(\d{1,3})(?:\s*[,–—-]\s*(\d{1,3}))*\]')
-REF_ENTRY = re.compile(r'^\s*\[(\d{1,3})\]')
+REF_ENTRY = re.compile(r'^\s*[\{\[]\s*(\d{1,3})\s*[\}\]]')
+# 扫描件的条目编号经常丢半个括号（"[3]" → "3]" 或 "(3]"）。放宽左括号后，
+# 参考文献区里 40 条能救回 28 条，否则缺号会让引用核对直接判"对不上"。
+_REF_ENTRY_OCR = re.compile(r'^\s*[\{\[\(|]?\s*(\d{1,3})\s*[\}\]\)]\s*(?=[A-Z(\[\'"])')
 # 章节标题：1 / 1.2 / 3.2.1 开头，后接标题文字；也接受无编号的常见一级标题
 SECTION_NUMBERED = re.compile(r'^\s*(\d{1,2}(?:\.\d{1,2}){0,2})\.?\s+(\S.{1,90})$')
 # 编号单独成行的情形："3.1" / "3.2.1"
@@ -52,6 +58,14 @@ REF_HEADING = re.compile(r'^\s*(?:\d+[.\s]+)?(references|bibliography|参考文�
 # 附录标题："Appendix A" / "A Additional Details" / "A.1 ..."
 APPENDIX_HEADING = re.compile(r'^\s*(?:appendix\s+)?([A-Z](?:\.\d{1,2}){0,2})\.?\s+\S.{2,80}$')
 APPENDIX_WORD = re.compile(r'^\s*appendix\b', re.I)
+# 扫描件专用判据。
+# OCR 会把行首符号认错（"1 Introduction" 常被识别成 "= 1 Introduction"），
+# 匹配章节编号前先剥掉这些前导噪声，但原文本身不动。
+_OCR_LEAD = re.compile(r'^[=\-–—•*·|~>»]+\s*')
+# "像一句话"的标题：大写字母开头，且至少有一个正常小写词。
+# 水印碎片（"SS ESTES ES"）和大写缩写串都过不了这条。
+_LOWERWORD = re.compile(r'[A-Za-z]{2,}[a-z]')
+_BULLET = re.compile(r'^\s*(?:[-•·*]|\(?\d{1,2}[.)])\s+\S')
 
 
 def _line_text(line):
@@ -71,18 +85,36 @@ def _line_bold(line):
     return False
 
 
-def body_size(doc, pages=(0, 1, 2)):
-    """正文基准字号：取抽样页里字符数最多的字号。"""
+def body_size(doc, pages=(0, 1, 2), textpage_pairs=None):
+    """正文基准字号：取抽样页里字符数最多的字号。
+
+    `textpage_pairs` 给扫描件用，形如 `{页索引: (page, textpage)}`。扫描件的原生文本层
+    是空的，只有 OCR 文本层里才有字；而且 OCR 文本层认的是**那一个 Page 实例**，
+    重新 `doc[index]` 取一次会得到新对象，PyMuPDF 直接抛 `not a textpage of this page`。
+    所以页对象必须跟着一起传进来。
+    """
+    textpage_pairs = textpage_pairs or {}
     counter = Counter()
     for index in pages:
         if index >= len(doc):
             break
-        for block in doc[index].get_text('dict', flags=pymupdf.TEXTFLAGS_TEXT)['blocks']:
+        pair = textpage_pairs.get(index)
+        page = pair[0] if pair else doc[index]
+        kwargs = {'flags': pymupdf.TEXTFLAGS_TEXT}
+        if pair:
+            kwargs['textpage'] = pair[1]
+        for block in page.get_text('dict', **kwargs)['blocks']:
             if block.get('type') != 0:
                 continue
             for line in block['lines']:
-                size = round(_line_size(line), 1)
-                counter[size] += len(_line_text(line).strip())
+                text = _line_text(line).strip()
+                if pair:
+                    # OCR 的 size 是按字宽估的，同一行里能从 12 跳到 46。用它当基准字号
+                    # 会把水印碎片当成"最大字号"，所以这里改按字符量加权到区块高度上。
+                    size = round(max(line['bbox'][3] - line['bbox'][1], 1), 1)
+                else:
+                    size = round(_line_size(line), 1)
+                counter[size] += len(text)
     return counter.most_common(1)[0][0] if counter else 10.0
 
 
@@ -120,14 +152,21 @@ def is_two_column(lines, page_width):
     return column_edges(lines, page_width) is not None
 
 
-def page_lines(page):
+def page_lines(page, textpage=None):
     """展平成块，保留每块的 bbox/字号/加粗/字体。
 
     注意：PyMuPDF 的 `lines` 是段落内的逻辑行，左边界全部相同（实测 Attention 论文
     53 行里有 49 行左边界都是 108）。用它做栏识别必然失败，所以这里以**块**为单位。
+
+    `textpage` 传入 OCR 文本层时，字号一律按块高重估并标记 `ocr`：扫描件的 span
+    字体全是 `GlyphLessFont`、字号是 MuPDF 按字宽猜的（同一行能从 12 蹦到 46），
+    加粗信息根本没有。下游必须知道这件事，否则会拿假字号去判"这个块是不是标题"。
     """
+    kwargs = {'flags': pymupdf.TEXTFLAGS_TEXT}
+    if textpage is not None:
+        kwargs['textpage'] = textpage
     out = []
-    for block in page.get_text('dict', flags=pymupdf.TEXTFLAGS_TEXT)['blocks']:
+    for block in page.get_text('dict', **kwargs)['blocks']:
         if block.get('type') != 0:
             continue
         spans = [span for line in block['lines'] for span in line['spans'] if span['text'].strip()]
@@ -140,13 +179,16 @@ def page_lines(page):
         math_chars = sum(len(span['text'].strip()) for span in spans if MATH_FONT.search(span['font']))
         total = max(len(text), 1)
         sizes = [span['size'] for span in spans]
+        height = block['bbox'][3] - block['bbox'][1]
         out.append({
             'bbox': list(block['bbox']),
             'text': text,
-            'size': max(sizes),
+            # 扫描件用块高当字号：它和真实字号同量级，且不会被个别宽字符带偏。
+            'size': round(height, 1) if textpage is not None else max(sizes),
             'bold': _block_bold(span_fonts=fonts),
             'math': math_chars / total >= .5,
             'fonts': fonts,
+            'ocr': textpage is not None,
             'alignment': block.get('align', 0),
             'block_no': block.get('number', 0),
         })
@@ -201,8 +243,16 @@ def _order_two_column(lines, page_width):
     return ordered
 
 
-def merge_lines(lines, base_size):
-    """把行合并成块：同栏、同字号、同粗体、行距接近的连续行归为一块。"""
+def merge_lines(lines, base_size, ocr=False):
+    """把行合并成块：同栏、同字号、同粗体、行距接近的连续行归为一块。
+
+    `ocr=True` 时把字号容差和行距都放宽：扫描件没有字号，块高只是"这一行占了多高"，
+    相邻两行天然差 1—2pt。用原生的 0.25pt 容差判，每条参考文献都只会合并第一行，
+    后面的续行全部散成独立块——实测 40 条参考文献会涨成 79 个块。但容差也不能放到
+    2pt：那样标题（14pt 高）和正文（10pt 高）会被并成一块，整篇只剩 19 条文献。
+    """
+    size_tolerance = .8 if ocr else .25
+    gap_ratio = 1.2 if ocr else 1.1
     blocks = []
     for index, line in enumerate(lines):
         stripped = line['text'].strip()
@@ -225,10 +275,10 @@ def merge_lines(lines, base_size):
         same = (
             last is not None
             and last['column'] == line['column']
-            and abs(last['size'] - line['size']) < .25
+            and abs(last['size'] - line['size']) < size_tolerance
             and last['bold'] == line['bold']
             and last['math'] == line['math']
-            and line['bbox'][1] - last['bbox'][3] < line['size'] * 1.1
+            and line['bbox'][1] - last['bbox'][3] < line['size'] * gap_ratio
             and not SECTION_NUMBERED.match(line['text'].strip())
             and not CAPTION.match(line['text'].strip())
         )
@@ -259,10 +309,68 @@ def _heading_beats_references(block, base_size, in_references):
     return block['bold'] or block['size'] > base_size + .15
 
 
-def classify(block, base_size, in_references, page_height, base_font=None):
+def classify(block, base_size, in_references, page_height, base_font=None, ocr=False, reference_page=False):
+    """判定块的类型。
+
+    `ocr=True` 表示这一页的文字来自识别而不是原生文本层。此时"字号更大""加粗"这两条
+    判据全部失效：扫描件没有字体，MuPDF 只能按字宽猜字号。硬用它们的结果是 arXiv
+    竖排水印被拆成 `SS`/`ESTES`/`ES` 之后，靠一个 46pt 的假字号抢走整篇的标题。
+    所以 OCR 页只走**文本形态 + 版面位置**，并且宁可判成正文，也不乱判标题。
+
+    `reference_page=True` 表示"这一页看起来就是参考文献页"（条目 ≥ 3 条）。
+    原生路径不需要它，因为整段正文不会被切成以 `[30]` 开头的行；OCR 会。少了这条，
+    正文里一句 "…as described in [30]" 断行之后就成了参考文献条目。
+    """
     text = block['text']
     stripped = text.strip()
     y0, y1 = block['bbox'][1], block['bbox'][3]
+    if ocr:
+        probe = _OCR_LEAD.sub('', stripped)
+        # 一段文字"像不像标题"的三条约束，扫描件全靠它们，因为字体信息根本没有。
+        has_word = bool(_LOWERWORD.search(probe))       # 水印碎片、大写缩写串：排除
+        noisy = bool(re.search(r'[|{}<>\\]', probe))     # 表格行、公式残片：排除
+        digits = sum(ch.isdigit() for ch in probe) / max(len(probe), 1)
+        # 识别乱码最爱出现的形态：一串单字母单词（"a v a 2G = E i Vv a"）。
+        # 正常英文标题里几乎不会有三个以上孤立单字母。
+        singles = len(re.findall(r'(?<![A-Za-z])[A-Za-z](?![A-Za-z])', probe))
+        heading_like = (6 <= len(probe) <= 110 and has_word and not noisy
+                        and digits < .25 and singles < 3)
+
+        # 先判"有明确形态"的三类，再看版面位置。顺序反了会出事：参考文献标题
+        # "References" 常常就排在页顶，先判页边就会把它当页眉扔掉。
+        if REF_HEADING.match(probe):
+            return KIND_HEADING
+        if (in_references or reference_page) and (REF_ENTRY.match(probe) or _REF_ENTRY_OCR.match(probe)):
+            return KIND_REFERENCE
+        if CAPTION.match(stripped) and len(stripped) < 400:
+            return KIND_CAPTION
+
+        margin_top = y0 < page_height * .12
+        margin_bottom = y1 > page_height * .93
+        if (margin_top or margin_bottom) and len(stripped) < 160:
+            # 页边剩下来的基本是页眉页码和水印碎片。这里**不**往标题上猜：
+            # 扫描页上"图里的标签"（"Output Probabilities"）和真标题长得一模一样，
+            # 唯一稳的区别是真章节标题带编号。宁可丢一个无编号附录标题，也不让
+            # 图注混进标题树——后者会让"按节定位"整个错位。
+            return KIND_FOOTER
+
+        if in_references and not (CAPTION.match(stripped) or NUMBER_ONLY.match(stripped)):
+            # `heading_like` 这道闸门是扫描件必需的：原生路径靠"版式像标题"区分
+            # 附录标题和文献条目，OCR 页没有版式，只剩"短、没年份、没逗号"三条，
+            # 而识别乱码（"t X"、"Vt {"）全满足——不加闸门它们会挤满标题树。
+            if APPENDIX_WORD.match(stripped) or (
+                    heading_like and len(stripped) <= 60
+                    and not re.search(r'\b(?:19|20)\d{2}\b', stripped) and ',' not in stripped):
+                return KIND_HEADING
+            return KIND_REFERENCE
+        # 编号标题：靠 "3.1 Scaled Dot-Product Attention" 这个形态，与字体无关。
+        # 无编号的只放行白名单词（abstract/introduction/...），其余一律当正文。
+        if heading_like and (SECTION_NUMBERED.match(probe) or SECTION_PLAIN.match(probe)):
+            return KIND_HEADING
+        if _BULLET.match(stripped):
+            return KIND_LIST
+        return KIND_PARA
+
     # 页眉/页脚：位于页面上下 7% 且只有一两行，优先判掉，否则 arXiv 水印会被当成标题
     if (y1 < page_height * .07 or y0 > page_height * .93) and len(stripped) < 160:
         return KIND_FOOTER
@@ -377,15 +485,35 @@ def ref_markers(text):
     return sorted(set(found))
 
 
-def build_blocks(doc, page_index, base_size, reference_started=False):
-    """单页 -> (blocks, reference_started)。blocks 已按阅读顺序排好。"""
-    page = doc[page_index]
-    lines = page_lines(page)
+def _ref_number(text, ocr=False):
+    """取参考文献条目的编号；扫描件允许丢半个括号。"""
+    stripped = (text or '').strip()
+    match = REF_ENTRY.match(stripped)
+    if match is None and ocr:
+        match = _REF_ENTRY_OCR.match(_OCR_LEAD.sub('', stripped))
+    return int(match.group(1)) if match else None
+
+
+def build_blocks(page, page_index, base_size, reference_started=False, textpage=None):
+    """单页 -> (blocks, reference_started)。blocks 已按阅读顺序排好。
+
+    `page` 直接传实例而不是页号：OCR 文本层只认生成它的那一个 Page 对象，
+    在函数里重新 `doc[index]` 会拿到新对象并抛 `not a textpage of this page`。
+    `textpage` 非空表示这一页要按 OCR 结果重建：读的是识别出来的文字，
+    `classify` 进 OCR 模式（不看字体、字号），主标题改由版面位置决定。
+    """
+    ocr = textpage is not None
+    lines = page_lines(page, textpage)
     if not lines:
         return [], reference_started
     lines = assign_columns(lines, page.rect.width)
-    raw_blocks = merge_lines(lines, base_size)
-    tables = extract_tables(page, raw_blocks, lines)
+    raw_blocks = merge_lines(lines, base_size, ocr=ocr)
+    # 扫描页没有矢量表格结构，find_tables 对纯图片页只会返回噪声，跳过。
+    tables = [] if ocr else extract_tables(page, raw_blocks, lines)
+    # 扫描页要先判断"这一页是不是参考文献页"：OCR 会把正文长句断成以 "[30]" 开头的行，
+    # 单看行首编号会把正文吞进引用表。一页里有 3 条以上编号，才承认它是文献页。
+    reference_page = ocr and sum(
+        1 for raw in raw_blocks if _REF_ENTRY_OCR.match(_OCR_LEAD.sub('', raw['text'].strip()))) >= 3
 
     result = []
     seq = 0
@@ -399,7 +527,13 @@ def build_blocks(doc, page_index, base_size, reference_started=False):
             # 进入附录即退出参考文献区，否则附录全文会被误标成 reference。
             # 同样要求"版式上像标题"：否则作者缩写开头的文献条目会提前关掉参考文献区。
             reference_started = False
-        kind = classify(block, base_size, reference_started, page.rect.height)
+        kind = classify(block, base_size, reference_started, page.rect.height,
+                        ocr=ocr, reference_page=reference_page)
+        if ocr and kind == KIND_HEADING and text:
+            # "= 1 Introduction" 里的 "=" 是识别噪声，不是内容。标题要拿去排层级
+            # （assign_tree 靠 "1" 这个编号定深度），带着噪声就匹配不上编号，
+            # 整节的 section 会退成一个用标题小写拼出来的假编号。
+            text = _OCR_LEAD.sub('', text.strip())
         # 表格覆盖：把与表格 bbox 高度重叠的块标成 table
         for table in tables:
             overlap = _overlap(block['bbox'], table['bbox'])
@@ -414,10 +548,21 @@ def build_blocks(doc, page_index, base_size, reference_started=False):
             'level': None, 'section': None, 'path': [], 'column': block['column'],
             'bbox': [round(v, 1) for v in block['bbox']],
             'font_size': round(block['size'], 1), 'is_bold': block['bold'],
+            'ocr': ocr,
             'ref_markers': ref_markers(text) if text else [],
-            'ref_target': int(REF_ENTRY.match(text.strip()).group(1)) if kind == KIND_REFERENCE and REF_ENTRY.match(text.strip()) else None,
+            'ref_target': _ref_number(text, ocr) if kind == KIND_REFERENCE else None,
         }
         result.append(item)
+    if ocr and page_index == 0 and not any(b['kind'] == KIND_TITLE for b in result):
+        # 扫描件拿不到"字号显著大于正文"这个判据，主标题只能按位置找：
+        # 首个位于页面上半部、长度像标题、含正常英文词的块。
+        # 作者行、机构行排在标题之后，所以"取第一个"是安全的。
+        for item in result:
+            candidate = (item['text'] or '').strip()
+            if (item['kind'] in (KIND_PARA, KIND_HEADING) and 15 <= len(candidate) <= 160
+                    and _LOWERWORD.search(candidate) and item['bbox'][1] < page.rect.height * .45):
+                item['kind'] = KIND_TITLE
+                break
     return result, reference_started
 
 
@@ -531,14 +676,69 @@ def merge_figures(blocks, figures):
     return blocks
 
 
-def build_document_blocks(doc):
-    """整个 PDF -> 按阅读顺序排好的块列表（含跨页标题栈）。"""
-    base = body_size(doc)
+def build_document_blocks(doc, ocr_pages=(), textpage_factory=None):
+    """整个 PDF -> 按阅读顺序排好的块列表（含跨页标题栈）。
+
+    `ocr_pages` 是需要按 OCR 结果重建的页码集合（1 起）。`textpage_factory(page)`
+    负责现取 OCR 文本层；不给就退回原生文本层——宁可结构粗糙，也不让扫描件在
+    重建阶段抛异常把整篇文献拖成 failed。
+
+    逐页现取、不预先缓存：OCR 文本层只对页面持弱引用，缓存下来会在页对象回收后
+    变成一堆 `ReferenceError`。代价是抽样页会被识别两遍，换来的是不会随机崩。
+    """
+    ocr_pages = set(ocr_pages or ())
+    # 抽样用的页对象必须活到 base 算完：OCR 文本层对页面只有弱引用。
+    sampled = _sample_textpages(doc, ocr_pages, textpage_factory)
+    base = body_size(doc, textpage_pairs=sampled)
+    del sampled
     state = {'stack': [], 'title_done': False}
     reference_started = False
     all_blocks = []
     for index in range(len(doc)):
-        blocks, reference_started = build_blocks(doc, index, base, reference_started)
+        page = doc[index]
+        textpage = None
+        if index + 1 in ocr_pages and textpage_factory is not None:
+            try:
+                textpage = textpage_factory(page)
+            except Exception:  # noqa: BLE001 - 单页识别失败不阻断整篇
+                log.warning('OCR textpage failed for page %s', index + 1, exc_info=True)
+        blocks, reference_started = build_blocks(page, index, base, reference_started, textpage=textpage)
+        # 结构重建会对扫描页再识别一次，位图又进一遍 MuPDF store；不收缩同样会累积。
+        if textpage is not None and (index + 1) % 10 == 0:
+            pymupdf.TOOLS.store_shrink(100)
+        figures = page_figures(doc, index)
+        if figures:
+            blocks = merge_figures(blocks, figures)
+        if blocks:
+            assign_tree(blocks, state)
+        all_blocks.extend(blocks)
+    return all_blocks, base
+
+
+def _sample_textpages(doc, ocr_pages, textpage_factory):
+    """为基准字号抽样取 OCR 文本层，并把页对象一起返回。
+
+    返回值必须被调用方持有到 `body_size` 结束：只返回 textpage 的话，
+    页对象出了这个函数就会被回收，OCR 文本层的弱引用当场失效。
+    """
+    if textpage_factory is None or not ocr_pages:
+        return {}
+    held = {}
+    for index in range(min(3, len(doc))):
+        if index + 1 not in ocr_pages:
+            continue
+        page = doc[index]
+        try:
+            held[index] = (page, textpage_factory(page))
+        except Exception:  # noqa: BLE001 - 取不到就退回默认字号
+            log.warning('OCR sample failed for page %s', index + 1, exc_info=True)
+    return held
+    state = {'stack': [], 'title_done': False}
+    reference_started = False
+    all_blocks = []
+    for index in range(len(doc)):
+        blocks, reference_started = build_blocks(doc, index, base, reference_started,
+                                                 textpage=textpages.get(index))
         figures = page_figures(doc, index)
         if figures:
             blocks = merge_figures(blocks, figures)
