@@ -6,6 +6,9 @@ import { VersionDiff } from './VersionDiff';
 import { CiteReader } from './CiteReader';
 import { ReproNote } from './ReproNote';
 import './style.css';
+// 主题覆盖层必须排在 style.css 之后：它只覆盖观感，不改结构类名。
+// 想回到旧外观，删掉这一行即可。
+import './theme.css';
 
 type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; scan_pages?: number; ocr_pages?: number; file_url: string; error?: string; version?: number; arxiv_id?: string | null; archived: boolean};
 // score 为可选：决策循环的工具（读章节、抽表格）不产生 BM25 分数，
