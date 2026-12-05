@@ -3,6 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "description": "ResearchFlow 前端：文献库、原文阅读、任务执行与证据追溯",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lsxm1/ResearchFlow.git",
+    "directory": "frontend"
+  },
+  "homepage": "https://github.com/lsxm1/ResearchFlow#readme",
+  "bugs": {
+    "url": "https://github.com/lsxm1/ResearchFlow/issues"
+  },
   "scripts": {"dev": "vite --host 127.0.0.1", "build": "tsc -b && vite build", "preview": "vite preview --host 127.0.0.1"},
   "dependencies": {"react": "^19.2.0", "react-dom": "^19.2.0"},
   "devDependencies": {"@types/react": "^19.2.0", "@types/react-dom": "^19.2.0", "@vitejs/plugin-react": "^5.1.0", "typescript": "~5.9.3", "vite": "^7.2.0"}

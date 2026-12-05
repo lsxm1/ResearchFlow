@@ -1,3 +1,17 @@
+[project]
+name = "researchflow"
+version = "0.1.0"
+description = "科研证据工作台：每条结论都能回到原文的具体页、块与坐标"
+readme = "README.md"
+# 与 Dockerfile 的 python:3.12-slim 和 CI 一致；
+# requirements-lock.txt 里的 numpy 2.5.5 也要求 >=3.12。
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0-or-later" }
+
+[project.urls]
+Repository = "https://github.com/lsxm1/ResearchFlow"
+Issues = "https://github.com/lsxm1/ResearchFlow/issues"
+
 [tool.ruff]
 line-length = 120
 target-version = "py311"

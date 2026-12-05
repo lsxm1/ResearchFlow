@@ -3,6 +3,9 @@
 **在线演示**：<https://researchflow-reader.app.workbuddy.host/?sharecode=EJABCGDLWS>
 （预置 22 篇 Transformer 领域论文，可直接检索、对比、看图谱；无需注册）
 
+**源码仓库**：<https://github.com/lsxm1/ResearchFlow>
+（公开仓库，含省赛到国赛的完整提交历史；`main` 为当前开发线，运行方式见下文「快速开始」）
+
 一个把「模型不可信」当作前提来设计的文献阅读系统：**每条结论都能回到原文的具体页、块和坐标；模型答错时系统拒答，而不是圆场。**
 
 面向传智杯「AI 大模型创新应用挑战赛」。参赛者：西安交通大学 李旭（研究生组）。

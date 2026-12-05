@@ -11,9 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 必须和 Dockerfile 的 python:3.12-slim 对齐。
+      # 曾经这里是 3.11，而 requirements-lock.txt 里的 numpy 2.5.5 要求 >=3.12，
+      # 于是 pip 解析阶段就报「找不到兼容版本」，6 秒红掉，和业务代码毫无关系。
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
           cache: pip
           cache-dependency-path: backend/requirements-lock.txt
 
