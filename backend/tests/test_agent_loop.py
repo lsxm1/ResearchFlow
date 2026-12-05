@@ -928,5 +928,38 @@ class TrimTest(unittest.TestCase):
         self.assertIn('2048', out)
 
 
+class ResolveDocTest(unittest.TestCase):
+    """多篇场景下，document_id 归一不了就必须返回空，不能退回第一篇。
+
+    这个兜底曾经很隐蔽：裁判只校验"数字出现在引用段落里"，不校验"这段是不是
+    用户问的那篇"，所以模型传错 id 时拿别的论文作答，校验照样通过。
+    抗幻觉的最后一关被一行 `return fallback[0]` 绕过去了。
+    """
+
+    def test_unknown_id_in_multi_doc_returns_empty(self):
+        from app.tools import _resolve_doc
+        ids = ['a', 'b', 'c']
+        self.assertEqual(_resolve_doc('nonsense', ids), '')
+        self.assertEqual(_resolve_doc('', ids), '')
+
+    def test_ordinal_still_translates(self):
+        from app.tools import _resolve_doc
+        ids = ['a', 'b', 'c']
+        self.assertEqual(_resolve_doc('D2', ids), 'b')
+        self.assertEqual(_resolve_doc('P3', ids), 'c')
+        self.assertEqual(_resolve_doc('2', ids), 'b')
+
+    def test_known_id_passes_through(self):
+        from app.tools import _resolve_doc
+        self.assertEqual(_resolve_doc('b', ['a', 'b', 'c']), 'b')
+
+    def test_single_doc_falls_back_safely(self):
+        """只有一篇时兜底不会拿错论文，退回去反而省一次无意义的往返。"""
+        from app.tools import _resolve_doc
+        self.assertEqual(_resolve_doc('nonsense', ['only']), 'only')
+        self.assertEqual(_resolve_doc('', ['only']), 'only')
+        self.assertEqual(_resolve_doc('x', []), '')
+
+
 if __name__ == '__main__':
     unittest.main()

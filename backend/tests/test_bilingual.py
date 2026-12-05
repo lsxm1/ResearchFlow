@@ -17,7 +17,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'backend'))
-os.environ['RF_DATA_DIR'] = str(ROOT / '.cache' / 'tests' / uuid4().hex)
+os.environ.setdefault('RF_DATA_DIR', str(ROOT / '.cache' / 'tests' / uuid4().hex))
 os.environ['RF_MODEL_MODE'] = 'disabled'
 # 模型地址和模型名也清空：单元测试绝不能因为 .env 里有真 key 就偷偷调付费接口。
 os.environ['RF_MODEL_BASE_URL'] = ''

@@ -276,3 +276,12 @@
 .live-raw pre { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px 10px;
   background: #f1f4ec; border-radius: 6px; font-size: 10.5px; line-height: 1.5;
   white-space: pre-wrap; word-break: break-all; }
+
+/* 渲染异常兜底：白屏是最糟的失败形态，至少要能说清出了什么、留一条恢复的路 */
+.crash { max-width: 620px; margin: 12vh auto; padding: 28px 30px; border-radius: 14px;
+  border: 1px solid #e2d3cf; background: #fdf7f5; }
+.crash h2 { margin: 0 0 8px; font-size: 17px; color: #7a3b2e; }
+.crash p { margin: 0 0 10px; font-size: 12px; line-height: 1.6; color: #6d5b56; }
+.crash pre { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #f6ece9;
+  font-size: 11px; color: #8a5a4c; white-space: pre-wrap; word-break: break-all; max-height: 140px; overflow: auto; }
+.crash div { display: flex; gap: 8px; }

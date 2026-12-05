@@ -654,4 +654,39 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+/**
+ * 渲染异常兜底。
+ *
+ * 没有它的时候，任意一个组件抛错都会让整页白屏——演示时最糟的失败形态：
+ * 用户看不出发生了什么，也点不了任何东西，只能刷新。官方 e3 明确写了
+ * 「错误边界处理优雅」，所以这里至少要做到三件事：说清出了什么错、
+ * 保留已经拿到的数据、给一个不刷新的恢复路径。
+ */
+class ErrorBoundary extends React.Component<{children: React.ReactNode}, {error?: Error}> {
+  state: {error?: Error} = {};
+
+  static getDerivedStateFromError(error: Error) {
+    return {error};
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    // 控制台留一份完整栈，界面只给一句人话——把栈贴给用户等于没提示。
+    console.error('界面渲染异常', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <div className="crash">
+      <h2>这个界面出错了</h2>
+      <p>已解析的文献和任务记录都还在。可以先重试这一屏，或刷新页面。</p>
+      <pre>{this.state.error.message}</pre>
+      <div>
+        <button className="primary" onClick={() => this.setState({error: undefined})}>重试这一屏</button>
+        <button onClick={() => window.location.reload()}>刷新页面</button>
+      </div>
+    </div>;
+  }
+}
+
+createRoot(document.getElementById('root')!).render(
+  <React.StrictMode><ErrorBoundary><App/></ErrorBoundary></React.StrictMode>);

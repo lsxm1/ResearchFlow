@@ -47,23 +47,32 @@ def _clean_ids(value, fallback):
 
 
 def _resolve_doc(value, fallback):
-    """把模型传的 document_id 归一。
+    """把模型传的 document_id 归一；归一不了就返回空，**不再退回第一篇**。
 
     实测模型会把证据编号（P1）或论文序号（D1）当 document_id 传进来，
-    这样每次都会"查不到"，看着像系统坏了，其实是参数域没对齐。
+    这样每次都会"查不到"，看着像系统坏了，其实是参数域没对齐。所以这里做一层翻译。
+
+    但"翻译不了就退回第一篇"是错的，而且错得很隐蔽：裁判只校验"数字出现在引用段落里"，
+    不校验"这段是不是用户问的那篇"，于是拿错论文的答案有机会通过校验——
+    抗幻觉的最后一关被这行兜底绕过去了。多篇场景下宁可返回空、让调用方降级提示模型
+    重试，也不能静默换一篇作答。
+
+    只有一篇时是例外：兜底到唯一那篇不可能拿错，退回去反而省掉一次无意义的往返。
     """
     text = str(value or '').strip()
-    if not text:
+    if len(fallback) <= 1:
         return fallback[0] if fallback else ''
     if text in fallback:
         return text
-    # D1 / P1 / 1 这类序号，映射到第 n 篇
+    # D1 / P1 / 1 这类序号，映射到第 n 篇。纯数字也要认——
+    # 上面 docstring 一直写着支持，但实现只判了 D/P 前缀，模型传 "2" 时翻译不出来。
     digits = ''.join(ch for ch in text if ch.isdigit())
-    if digits and text[0].upper() in ('D', 'P') and len(text) <= 3:
+    looks_ordinal = bool(text) and (text[0].upper() in ('D', 'P') or text.isdigit())
+    if digits and looks_ordinal and len(text) <= 3:
         index = int(digits) - 1
         if 0 <= index < len(fallback):
             return fallback[index]
-    return fallback[0] if fallback else text
+    return ''
 
 
 def _canonical_field(name: str) -> str:
@@ -187,6 +196,10 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
         直接返回 0 条会让它以为"没表格"、反复用同一页码重试直到预算耗尽。
         """
         doc_id = _resolve_doc(args.get('document_id'), doc_ids)
+        if not doc_id:
+            # 多篇时 document_id 归一不了就明说，不要拿第一篇的表冒充被问的那篇。
+            return {'degraded': '无法确定是哪篇文献的表格：请给出 document_id（多篇时不能省略）',
+                    'evidence': []}
         page = args.get('page')
         sql = "SELECT b.*, d.title FROM blocks b JOIN documents d ON d.id=b.document_id WHERE b.document_id=? AND b.kind='table'"
         params = [doc_id]
