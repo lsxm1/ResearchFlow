@@ -669,6 +669,41 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(result.status_code, 415)
         self.assertEqual(self.client.get('/api/documents/unknown/file').status_code, 404)
 
+    def test_scanned_copy_inherits_arxiv_id_from_title(self):
+        """扫描件补 arXiv 编号：靠标题，不靠文件名。
+
+        解析阶段的编号是从第 1 页的 `arXiv:1706.03762v7` 水印读的。扫描件没有文本层，
+        水印被 OCR 切成碎片、永远匹配不到，于是同一篇论文的扫描版和原生版在引用图上
+        成了两个孤立节点——PageRank 被切走一半，"基石"就判不出来了。
+        官方 3.2 用例给的正是扫描版，这条必踩。
+        """
+        from app import documents
+        from app.db import connect
+
+        title = 'Attention Is All You Need'
+        with connect() as con:
+            con.execute('INSERT INTO documents(id,filename,sha256,title,arxiv_id,version) '
+                        "VALUES ('native1','1706.03762v7.pdf','sha-native',?,?,7)", (title, '1706.03762'))
+            con.execute('INSERT INTO documents(id,filename,sha256,title) '
+                        "VALUES ('scan1','1706.03762v1_img.pdf','sha-scan',?)", (title,))
+        documents._link_arxiv_by_title('scan1', title)
+        with connect() as con:
+            row = con.execute('SELECT arxiv_id,version FROM documents WHERE id=?', ('scan1',)).fetchone()
+        self.assertEqual(row['arxiv_id'], '1706.03762')
+        # 版本号不能照抄：扫描件可能是 v1 而库里那篇是 v7，抄过来就把版本说错了。
+        self.assertIsNone(row['version'])
+
+    def test_title_link_does_not_guess_on_short_or_missing_title(self):
+        from app import documents
+        from app.db import connect
+        with connect() as con:
+            con.execute('INSERT INTO documents(id,filename,sha256,title) '
+                        "VALUES ('s2','x.pdf','sha-x2','Short')")
+        documents._link_arxiv_by_title('s2', 'Short')
+        with connect() as con:
+            row = con.execute('SELECT arxiv_id FROM documents WHERE id=?', ('s2',)).fetchone()
+        self.assertIsNone(row['arxiv_id'], '标题太短不足以判定同一篇，宁可不合并')
+
     def test_database_error_is_not_reported_as_corrupt_pdf(self):
         """数据库写失败不能翻译成"文件损坏"。
 

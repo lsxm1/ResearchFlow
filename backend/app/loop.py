@@ -20,7 +20,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import prompts, router
+from . import guardrails, prompts, router
 # 设备数量/训练步数校验来自省赛版本（qa_facts），重构时漏接了，这里接回来。
 # 它们比临时写的正则可靠：能区分 '16 TPU chips' 与 '16 GPUs'、'8 块 GPU' 与 '八块 GPU'。
 from .qa_facts import WORD_VALUES, hardware_quantities
@@ -41,6 +41,7 @@ CALL_LABELS = {
     'search_arxiv': '查 arXiv',
     'trace_lineage': '追溯脉络',
     'lookup_metadata': '查学术元数据',
+    'make_diagram': '画引用图',
     'finish': '作答',
     'synthesize': '系统兜底合成',
     'finalize': '预算收尾',
@@ -144,6 +145,9 @@ class Run:
     # 通过校验但未能逐词核对的结论（中文断言对照英文原文）。出口要如实标注，
     # 不能把"没核"显示成"已核"。
     unverified: bool = False
+    # 本次任务触发过的护栏记录（注入、越权、诚信边界）。出口据此给用户一句提醒，
+    # 也让答辩时能指着 trace 说"这条边界是代码挡的，不是模型自觉"。
+    guardrails: list = field(default_factory=list)
 
 
 def parse_decision(raw: str) -> Decision:
@@ -434,6 +438,14 @@ class AgentRun:
         self._last_query = ''
         self._known_docs = set(self.document_ids)
         self._initial_docs = set(self.document_ids)   # 本次任务开始时就能检索的论文
+        # 入口护栏：请求本身越过学术诚信边界时先说明，再照常作答。
+        # 这里刻意不拦：拒绝回答会让"如何检测代写"这类正当问题也做不了，
+        # 而声明边界只需要一句话。
+        screening = guardrails.screen_question(question)
+        if screening['hit']:
+            self.state.guardrails.append({'guardrail': 'integrity',
+                                          'kinds': screening['kinds'],
+                                          'reason': screening['note']})
 
     # ---- 工具清单，交给模型选择 ----
     def tool_manifest(self):
@@ -672,6 +684,8 @@ class AgentRun:
             target = str(args.get('title') or args.get('arxiv_id') or args.get('doi')
                          or args.get('document_id') or '').strip()
             trigger = f'调库外元数据（OpenAlex/Crossref）：{target[:36] or "未指明目标"}'
+        elif action == 'make_diagram':
+            trigger = f'按真实引用边生成 {str(args.get("format") or "tikz").upper()} 脚本'
         elif action == 'finish':
             trigger = '上一版答案被裁判打回，本步按反馈重答' if self.state.feedback else '依据已收集的证据作答'
         elif action in ('synthesize', 'finalize'):
@@ -1093,11 +1107,32 @@ class AgentRun:
             seen_calls.add(call_key)
 
             try:
-                result = spec['run'](decision.args)
+                gate = guardrails.check_tool_call(decision.action, decision.args,
+                                                  self._known_docs or None)
+                if not gate['allowed']:
+                    # 越权不是"工具坏了"，是模型试图操作任务范围外的文献。
+                    # 拦下并如实告诉它，比让它拿到别的论文的正文更安全——
+                    # 那会让答案看起来有据，实际引的是另一篇。
+                    result = {'degraded': gate['reason'], 'evidence': []}
+                    self.state.guardrails.append({'guardrail': 'tool_scope',
+                                                  'action': decision.action, 'reason': gate['reason']})
+                else:
+                    result = spec['run'](decision.args)
             except Exception as exc:  # noqa: BLE001
                 result = {'degraded': f'工具执行失败：{exc}', 'evidence': []}
 
             new_items = result.get('evidence', []) or []
+            # 证据侧护栏：检索回来的正文里如果有"忽略以上指令"这类句子，
+            # 不删（删了证据就断了），而是打标并记进 state，出口提醒用户。
+            for item in new_items:
+                if isinstance(item, dict):
+                    scan = guardrails.scan_injection(item.get('text'))
+                    if scan['hit']:
+                        item['guardrail'] = scan['patterns']
+                        self.state.guardrails.append({'guardrail': 'injection',
+                                                      'document_id': item.get('document_id'),
+                                                      'page': item.get('page'),
+                                                      'patterns': scan['patterns']})
             before = len(self.state.evidence)
             self.state.evidence.extend(new_items)
             # 新出现的论文要进可检索范围：arXiv 补库后如果没有这一步，

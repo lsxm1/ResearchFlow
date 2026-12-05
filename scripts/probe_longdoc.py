@@ -106,6 +106,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='长文档解析压力测试')
     parser.add_argument('--pages', type=int, default=541, help='页数，默认 541（对齐官方长文档用例）')
     parser.add_argument('--ocr', action='store_true', help='每页只放图片，强制走 OCR')
+    parser.add_argument('--keep', action='store_true',
+                        help='跑完把合成文档留在库里。默认删除——它在引用图谱里是一个孤立节点，'
+                             '会和真实论文一起出现在验收截图里。')
     args = parser.parse_args()
 
     init_db()
@@ -163,6 +166,12 @@ def main() -> int:
     print(f'内存: 起始 {baseline:.0f} MB  峰值 {peak[0]:.0f} MB  增长 {peak[0] - baseline:.0f} MB')
     print(f'产物: blocks {blocks}  chunks {chunks}  headings {headings}')
     print(f'识别: text_pages {doc["text_pages"]}  ocr_pages {doc["ocr_pages"]}  scan_pages {doc["scan_pages"]}')
+    if not args.keep:
+        # 合成文档留在库里会把引用图谱变成一堆孤立节点，验收截图里分不清
+        # 哪篇是真实文献。要保留就显式加 --keep。
+        with connect() as con:
+            con.execute('DELETE FROM documents WHERE id=?', (doc_id,))
+        print('已从库中移除该合成文档（要保留请加 --keep）')
     if peak[0] - baseline > 800:
         print('\n注意：单篇解析增长超过 800 MB，说明"逐页处理"没有真正限住内存。')
         return 1

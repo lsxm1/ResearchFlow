@@ -221,3 +221,40 @@
 .link-button { border: 0; background: none; color: #6b7266; font-size: 10px; cursor: pointer; text-decoration: underline; }
 .repro-detail { margin-top: 6px; padding: 6px 8px; background: #fafbf7; border-radius: 6px; }
 .repro-detail p { margin: 2px 0; font-size: 10px; color: #51594d; }
+
+/* 图谱节点详情：点开一个节点后给出判据，而不是只画个圆 */
+.node-detail { border: 1px solid #d7ddcf; border-radius: 10px; padding: 12px 14px;
+  margin: 10px 0; background: #fbfcf8; }
+.node-detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.node-detail-head strong { font-size: 12px; line-height: 1.4; }
+.node-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 8px; margin: 10px 0; }
+.node-stats div { background: #f2f5ec; border-radius: 8px; padding: 6px 8px; }
+.node-stats dt { font-size: 9px; color: #6b7466; letter-spacing: .02em; }
+.node-stats dd { margin: 2px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.node-detail .result-note button { margin-right: 4px; }
+
+/* 导出的图脚本：等宽、可滚动，避免长边把面板撑开 */
+.figure-script { max-height: 320px; overflow: auto; background: #f5f6f2; border-radius: 8px;
+  padding: 12px; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+
+/* 骨架屏：生成图谱时占住位置，而不是留白让人以为没反应 */
+@keyframes skeleton-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+.graph-skeleton { display: flex; gap: 26px; align-items: center; padding: 20px 0; }
+.skeleton-ring { width: 220px; height: 220px; border-radius: 50%; flex: none;
+  border: 14px solid #e8ebe3; border-top-color: #ccd6c4;
+  animation: skeleton-pulse 1.2s ease-in-out infinite; }
+.skeleton-lines { flex: 1; display: grid; gap: 10px; }
+.skeleton-lines span { height: 12px; border-radius: 6px; background: #e8ebe3;
+  animation: skeleton-pulse 1.2s ease-in-out infinite; }
+.skeleton-lines span:nth-child(2) { width: 84%; }
+.skeleton-lines span:nth-child(3) { width: 71%; }
+.skeleton-lines span:nth-child(4) { width: 92%; }
+
+/* 护栏记录：默认收起，展开能看到"挡了什么、为什么挡" */
+.guardrail-panel { margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid #e6d9bd; background: #fdf8ee; font-size: 11px; }
+.guardrail-panel summary { cursor: pointer; font-weight: 600; color: #8a6a2f; }
+.guardrail-panel ul { margin: 8px 0 0; padding-left: 18px; }
+.guardrail-panel li { margin: 4px 0; color: #6b5a3c; line-height: 1.5; }
+.guardrail-panel p.result-note { margin-top: 8px; color: #8a7a5c; }

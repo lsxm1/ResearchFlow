@@ -293,10 +293,23 @@ const ROLE: Record<Role,{label: string; color: string; ink: string}> = {
   isolated: {label: '孤立', color: '#e5e7e0', ink: '#5a6255'},
 };
 
+// 生成图谱要现算四中心性，20 篇文献时会有明显停顿。白屏会让人以为按钮没反应，
+// 所以给一个占据同等高度的骨架：不是装饰，是"它确实在工作"的唯一信号。
+function GraphSkeleton() {
+  return <div className="graph-skeleton" role="status" aria-label="正在计算引用图谱">
+    <div className="skeleton-ring"/>
+    <div className="skeleton-lines">{[0,1,2,3].map(i => <span key={i}/>)}</div>
+  </div>;
+}
+
 export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
   const [data,setData] = useState<GraphData>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  // 点开一个节点看它凭什么被这样判：角色理由、中心性、与谁有引用关系。
+  // 只画不解释的话，"深色那个为什么是基石"就得靠嘴说，那不算可视化。
+  const [picked,setPicked] = useState('');
+  const [exported,setExported] = useState<{format: string; text: string}>();
   const points = new Map(data?.nodes.map((node,i) => {
     const angle = 2*Math.PI*i/data.nodes.length;
     return [node.id,{x:320+215*Math.cos(angle),y:185+134*Math.sin(angle)}];
@@ -304,6 +317,17 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
   const title = (id: string) => data?.nodes.find(node => node.id === id)?.title ?? id;
   const peak = Math.max(1e-6, ...(data?.nodes.map(node => node.pagerank) ?? [1]));
   const role = (node: GraphNode) => ROLE[node.role] ?? ROLE.member;
+  const pickedNode = data?.nodes.find(node => node.id === picked);
+  // 某个节点的邻居：direction='in' 是被谁引用，'out' 是它引用了谁。去重，
+  // 因为 v1 和 v7 常常各引一次同一篇，同一篇会连着出现两遍。
+  const neighbours = (id: string, direction: 'in' | 'out') => Array.from(new Set(
+    (data?.edges ?? []).filter(edge => direction === 'in' ? edge.target === id : edge.source === id)
+      .map(edge => direction === 'in' ? edge.source : edge.target)));
+  const exportAs = async (format: string) => {
+    setBusy(true); setError('');
+    try {setExported(await post('/graph/diagram',{document_ids:ids,format}));}
+    catch(e) {setError(message(e));} finally {setBusy(false);}
+  };
   return <section className="tool-box">
     <h2>局域引用图谱</h2>
     <div className="tool-actions"><span>当前纳入 {ids.length} 篇。可在文献库中勾选范围。</span>
@@ -313,6 +337,7 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
       }}>生成图谱</button>
     </div>
     <ErrorNote error={error}/>
+    {busy && !data && <GraphSkeleton/>}
     {data && <>
       <div className="tool-columns">
         <svg className="tool-figure" viewBox="0 0 640 370" aria-label="局域引用图谱">
@@ -320,7 +345,10 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
           {data.edges.map((edge,i) => {
             const a = points.get(edge.source)!, b = points.get(edge.target)!;
             const length = Math.hypot(b.x-a.x,b.y-a.y) || 1;
-            return <line key={i} x1={a.x} y1={a.y} x2={b.x-18*(b.x-a.x)/length} y2={b.y-18*(b.y-a.y)/length} stroke="#83a06a" strokeWidth="2" markerEnd="url(#citation-arrow)"/>;
+            // 与选中节点相连的边加深：在 20 个节点里顺着一条线找关系，比看表快。
+            const active = picked && (edge.source === picked || edge.target === picked);
+            return <line key={i} x1={a.x} y1={a.y} x2={b.x-18*(b.x-a.x)/length} y2={b.y-18*(b.y-a.y)/length}
+              stroke={active ? '#31573e' : '#83a06a'} strokeWidth={active ? 3 : 2} markerEnd="url(#citation-arrow)"/>;
           })}
           {data.nodes.map((node,i) => {
             const point = points.get(node.id)!;
@@ -329,7 +357,18 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
             const radius = 11 + 13 * (node.pagerank / peak);
             const core = data.core.includes(node.id);
             const light = ['member','frontier','isolated'].includes(node.role);
-            return <g key={node.id}>
+            return <g key={node.id} role="button" tabIndex={0} style={{cursor:'pointer'}}
+              onClick={() => {
+                const next = picked === node.id ? '' : node.id;
+                setPicked(next);
+                // 详情面板在右侧栏底部，1440 高的视口里常常在折线以下。
+                // 点了看不见等于没点，所以拉进视野。
+                if (next) {window.requestAnimationFrame(() => {
+                  document.querySelector('.node-detail')?.scrollIntoView({block:'nearest', behavior:'smooth'});});}
+              }}
+              onKeyDown={event => {if (event.key === 'Enter' || event.key === ' ') setPicked(node.id);}}>
+              <title>{node.title}</title>
+              {picked === node.id && <circle cx={point.x} cy={point.y} r={radius+8} fill="none" stroke="#b4762a" strokeWidth="2"/>}
               {core && <circle cx={point.x} cy={point.y} r={radius+4.5} fill="none" stroke="#31573e" strokeWidth="1.4" strokeDasharray="3 3"/>}
               <circle cx={point.x} cy={point.y} r={radius} fill={color} stroke={core ? '#1f3325' : 'none'} strokeWidth="2"/>
               <text x={point.x} y={point.y+4} textAnchor="middle" fill={light ? '#24301f' : '#fff'} fontSize="10">{i+1}</text>
@@ -338,7 +377,7 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         </svg>
         <div>
           <h3>核心文献筛选</h3>
-          <p className="result-note">基石节点（虚线外圈）要求 PageRank 与被引次数同时进前列，单一指标不算。</p>
+          <p className="result-note">基石节点（虚线外圈）要求 PageRank 与被引次数同时进前列，单一指标不算。点节点可看判据。</p>
           <table className="metric-table"><thead><tr><th>#</th><th>文献</th><th>角色</th><th>PageRank</th><th>被引</th><th>引</th><th>介数</th><th>被引跨度</th></tr></thead>
             <tbody>{data.nodes.map((node,i) => <tr key={node.id} className={data.core.includes(node.id) ? 'core-row' : ''}>
               <td>{i+1}</td>
@@ -350,9 +389,37 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
               <td>{node.cited_span ? `${node.cited_span.from} → ${node.cited_span.to}（${node.cited_span.years} 年）` : '—'}</td>
             </tr>)}</tbody>
           </table>
+          {pickedNode && <div className="node-detail">
+            <div className="node-detail-head"><strong>{pickedNode.title}</strong>
+              <button onClick={() => setPicked('')}>关闭</button></div>
+            <p className="result-note">
+              <span className="role-chip" style={{background: role(pickedNode).color, color: role(pickedNode).ink}}>{role(pickedNode).label}</span>
+              {' '}{pickedNode.reason}</p>
+            <dl className="node-stats">
+              <div><dt>PageRank</dt><dd>{pickedNode.pagerank.toFixed(3)}</dd></div>
+              <div><dt>入度 / 出度</dt><dd>{pickedNode.in_degree} / {pickedNode.out_degree}</dd></div>
+              <div><dt>介数</dt><dd>{pickedNode.betweenness === null ? '图太小不计算' : pickedNode.betweenness.toFixed(3)}</dd></div>
+              <div><dt>被引跨度</dt><dd>{pickedNode.cited_span ? `${pickedNode.cited_span.from} → ${pickedNode.cited_span.to}` : '库内无更晚引用'}</dd></div>
+            </dl>
+            <p className="result-note">被这些文献引用：
+              {neighbours(pickedNode.id,'in').map(id => <button key={id} onClick={() => open(id,1)}>{title(id)}</button>)}
+              {!neighbours(pickedNode.id,'in').length && '无（库里没有更晚的论文引用它）'}
+            </p>
+            <p className="result-note">它引用了：
+              {neighbours(pickedNode.id,'out').map(id => <button key={id} onClick={() => open(id,1)}>{title(id)}</button>)}
+              {!neighbours(pickedNode.id,'out').length && '无（库里没有它的参考文献）'}
+            </p>
+            <button onClick={() => open(pickedNode.id,1)}>打开这篇文献</button>
+          </div>}
           {data.nodes.slice(0,4).map(node => <p className="result-note" key={node.id}>
             <strong>{node.title}</strong>：{node.reason}</p>)}
           <p className="result-note">{data.diagnosis.note}</p>
+          <div className="tool-actions"><span>导出图脚本（贴进论文）：</span>
+            {(['tikz','dot','mermaid'] as const).map(fmt => <button key={fmt} disabled={busy} onClick={() => void exportAs(fmt)}>
+              {fmt === 'dot' ? 'Graphviz' : fmt === 'tikz' ? 'TikZ' : 'Mermaid'}</button>)}
+          </div>
+          {exported && <div className="tool-result"><p className="result-note">已按真实引用边生成 {exported.format.toUpperCase()} 脚本，可直接编译：</p>
+            <pre className="figure-script">{exported.text}</pre></div>}
         </div>
       </div>
       <h3>引用证据与简述</h3>

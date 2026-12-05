@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import agent, arxiv, authoring, bilingual, discovery, intext, library_tools
+from . import agent, arxiv, authoring, bilingual, diagrams, discovery, intext, library_tools
 from .comparison import local_paper
 from .db import connect
 from .documents import PDF_POOL
@@ -306,6 +306,25 @@ def graph(body: Selection):
 
 class OutlineRequest(Selection):
     idea: str = Field(min_length=2, max_length=2500)
+
+
+class DiagramRequest(Selection):
+    format: Literal['tikz', 'dot', 'graphviz', 'mermaid'] = 'tikz'
+
+
+@router.post('/graph/diagram')
+def graph_diagram(body: DiagramRequest):
+    """把当前引用拓扑导出成能直接编译的图脚本。
+
+    和 `/api/graph` 的区别：那个给前端画 SVG，这个给用户贴进论文。
+    官方 d 组点名要 TikZ / Graphviz / Mermaid，所以三种都给。
+    """
+    for doc_id in body.document_ids:
+        paper(doc_id)
+    try:
+        return diagrams.from_citation_graph(library_tools.citation_graph(body.document_ids), body.format)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.post('/write/outline')

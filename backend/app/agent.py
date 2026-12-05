@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from time import monotonic
 import httpx
-from . import router, stream
+from . import guardrails, router, stream
 from .config import model_config
 from .db import connect
 from .qa_facts import adam_beta_evidence, hardware_quantities, requested_adam_betas, training_step_quantities
@@ -446,6 +446,13 @@ def execute(task_id: str):
             # 开放问题原句 + 引用关系（参考文献原文）一起交付。
             # 只把它写进自然语言答案，前端就画不出脉络，评委也点不到引用页。
             result['lineage'] = run.lineage
+        if run is not None and run.guardrails:
+            # 护栏记录要跟着结果走：用户在答案旁边就能看到"这段证据里出现过注入尝试"、
+            # "这个请求触碰了学术诚信边界"。放在后端日志里等于没有。
+            result['guardrails'] = run.guardrails
+            note = guardrails.summary(run.guardrails).get('note')
+            if note:
+                warnings.append(note)
         if validation is not None:
             result['validation'] = validation
         if loop_trace is not None:

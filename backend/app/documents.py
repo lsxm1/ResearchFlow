@@ -343,6 +343,38 @@ def _backfill_title(doc_id: str, blocks):
         # 只覆盖"明显没读出来"的标题：等于文件名、太短、或没有小写字母（水印碎片）。
         if current == row['filename'] or len(current) < 12 or not re.search(r'[a-z]', current):
             con.execute('UPDATE documents SET title=? WHERE id=?', (candidate, doc_id))
+            final = candidate
+        else:
+            final = current
+    # 标题已经正确的文档同样要补编号：它可能早就解析过、只是当时没拿到 arxiv_id。
+    _link_arxiv_by_title(doc_id, final)
+
+
+def _link_arxiv_by_title(doc_id: str, title: str):
+    """给扫描件补 arXiv 编号：靠标题，不靠文件名。
+
+    解析阶段的编号是从第 1 页文本里的 `arXiv:1706.03762v7` 水印读出来的。
+    扫描件没有文本层，那串水印被 OCR 切成了 `SS`/`ESTES`/`ES` 碎片，永远匹配不到 ——
+    于是同一篇论文的扫描版和原生版在引用图上成了两个孤立节点，v1/v7 合并形同失效。
+    官方 3.2 用例给的正是扫描版 `1706.03762v1_img.pdf`，这条路径必踩。
+
+    兜底用"标题完全相同"而不是文件名：文件名里的编号是猜测（用户可能把 v1 存成
+    `paper_final.pdf`），标题是论文自己的内容，证据更强。仍然不碰文件名——
+    上面那句注释的立场没变。
+
+    version 不复制：扫描版可能是 v1，而库里那篇是 v7，照抄就把版本搞错了。
+    编号一致即可合并成同一节点，版本号留空不影响。
+    """
+    if not title or len(title) < 12:
+        return
+    with connect() as con:
+        row = con.execute("""SELECT arxiv_id FROM documents
+                             WHERE arxiv_id IS NOT NULL AND title=? AND id!=? LIMIT 1""",
+                          (title, doc_id)).fetchone()
+        if row is None:
+            return
+        con.execute('UPDATE documents SET arxiv_id=? WHERE id=? AND arxiv_id IS NULL',
+                    (row['arxiv_id'], doc_id))
 
 
 def body_similarity(a, b):

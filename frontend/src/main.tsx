@@ -22,12 +22,17 @@ type Comparison = {
 };
 type IdeaStatus = {verdict: 'solved' | 'partial' | 'open' | 'unchecked'; why: string; covers?: {wanted: string[]; covered: string[]}; solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[]; still_open_in: {document_id: string; title: string; page: number; timeline: string}[]; examined: {document_id: string; title: string; timeline: string}[]};
 type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string; status?: IdeaStatus}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string; future_work?: {raw: number; deduped: number; merged: number; solved: number; partial: number; open: number; unchecked: number}};
-type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage}};
+type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage; guardrails?: {guardrail: string; reason?: string; page?: number; document_id?: string; patterns?: string[]; kinds?: string[]; action?: string}[]}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean;
   ocr?: {available: boolean; language: string; tessdata: string; reason?: string | null}};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
 
 const statuses: Record<string, string> = {queued: '等待解析', parsing: '解析中', ready: '可检索', partial: '含OCR页', needs_ocr: '需要OCR', failed: '失败'};
+// 护栏类型 -> 中文。和 guardrails.py 里的取值一一对应，改一边就要改另一边。
+const GUARDRAIL_LABEL: Record<string, string> = {
+  injection: '证据含指令注入', integrity: '学术诚信边界',
+  tool_scope: '工具越权', tool_format: '参数格式',
+};
 const views = {
   workspace: '文献与任务', reading: '联动阅读', versions: '版本对比', discovery: '检索与追踪',
   graph: '引用图谱', writing: '写作与绘图', roadmap: '模块计划',
@@ -537,6 +542,17 @@ function App() {
                 {step.degraded && <span className="inline-error">{step.degraded}</span>}
                 <span className="result-note">{step.elapsed_ms}ms{step.args?.query ? ` · 检索「${step.args.query}」` : ''}{step.args?.section ? ` · 第 ${step.args.section} 节` : ''}</span>
               </li>)}</ol>
+            </details>}
+            {!!task.result?.guardrails?.length && <details className="guardrail-panel">
+              <summary>本次任务触发 {task.result.guardrails.length} 次护栏检查</summary>
+              <ul>{task.result.guardrails.map((item,i) => <li key={i}>
+                <strong>{GUARDRAIL_LABEL[item.guardrail] ?? item.guardrail}</strong>
+                {item.page ? ` · 第 ${item.page} 页` : ''}
+                {item.reason ? ` — ${item.reason}` : ''}
+                {item.patterns?.length ? `（命中 ${item.patterns.join('、')}）` : ''}
+              </li>)}</ul>
+              <p className="result-note">这些是代码层拦截，不是提示词自律：注入只打标不删证据，
+                越权调用在执行前就被拦下，诚信边界只提示不拒答。</p>
             </details>}
             {task.result?.warnings.map((w,i) => <p className="warning" key={i}>{w}</p>)}
             {!!task.result?.claims.length && <><h3>有来源的结论</h3>{task.result.claims.map((claim,i) => {const source = task.result?.evidence.find(x => x.id === claim.source_id); return <article className="claim" key={i}><p>{claim.text}</p>{claim.quote && <blockquote>{claim.quote}</blockquote>}{source && <button onClick={() => openEvidence(source)}>原文 · 第{source.page}页 ↗</button>}{claim.verified === false && <p className="result-note">{source ? '该结论为中文表述，未能逐词核对英文原文，请对照引句判断。' : '该结论未标明出处。'}</p>}</article>;})}</>}

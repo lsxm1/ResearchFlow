@@ -429,6 +429,29 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             result['text'] = '外部元数据：' + result['summary']
         return result
 
+    def make_diagram(args):
+        """把库内引用关系画成 TikZ / Graphviz / Mermaid 脚本。
+
+        官方 d 组原话是「生成 TikZ / Graphviz / Mermaid / Matplotlib 拓扑图脚本」。
+        和"再输出一种字符串"不同，这里的数据来自真实引用边：节点权重用 PageRank，
+        所以"哪个放中间"是算出来的，不是排版随手排的。用户拿到的是能直接贴进论文的脚本。
+        """
+        from . import diagrams, library_tools
+        fmt = str(args.get('format') or 'tikz').strip()
+        ids = _clean_ids(args.get('document_ids'), doc_ids)
+        if not ids:
+            return {'degraded': '没有可画的文献，先检索或指定 document_ids。', 'text': ''}
+        try:
+            graph = library_tools.citation_graph(ids)
+            result = diagrams.from_citation_graph(graph, fmt)
+        except ValueError as exc:
+            return {'degraded': str(exc), 'text': ''}
+        result['format'] = result.get('format') or fmt
+        result['text'] = (f'已按 {len(graph.get("edges") or [])} 条引用关系生成 '
+                          f'{result["nodes"]} 个节点的 {result["format"]} 脚本：\n'
+                          + result['text'])
+        return result
+
     return {
         'search_evidence': {
             'when': '在已入库论文中检索原文片段（最常用，找证据从它开始）',
@@ -478,5 +501,13 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             'args': {'document_id': '可选，库内论文 id（自动用它的标题去查）',
                      'title': '可选，论文标题', 'doi': '可选', 'arxiv_id': '可选，如 1706.03762'},
             'run': lookup_metadata,
+        },
+        'make_diagram': {
+            'when': ('用户要"把引用关系画出来""生成 TikZ / Graphviz / Mermaid 图"时用它。'
+                     '数据来自库内真实引用边，节点大小按 PageRank——画出来的是证据，不是示意图。'
+                     '它只产出脚本文本，不渲染图片。'),
+            'args': {'format': 'tikz | dot | mermaid，默认 tikz',
+                     'document_ids': '可选，要画的论文 id 列表；不填则用当前任务的库'},
+            'run': make_diagram,
         },
     }
