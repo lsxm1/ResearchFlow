@@ -310,9 +310,17 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
   // 只画不解释的话，"深色那个为什么是基石"就得靠嘴说，那不算可视化。
   const [picked,setPicked] = useState('');
   const [exported,setExported] = useState<{format: string; text: string}>();
+  // 椭圆环的半径随节点数自适应。
+  // 固定 215×134 在 5 个节点时很好看，到 20 个就挤成一片——实测最小间距是 0，
+  // 两个圆正好相切（椭圆短轴方向最密）。节点越多环越大，同时把圆缩小一点，
+  // 因为这时"看清全貌"比"圆大好点"更重要。
+  const count = data?.nodes.length ?? 0;
+  const spread = Math.min(1, Math.max(0, (count - 6) / 18));   // 6 篇起开始扩，24 篇到最大
+  const ringX = 215 + 45 * spread;
+  const ringY = 134 + 26 * spread;
   const points = new Map(data?.nodes.map((node,i) => {
-    const angle = 2*Math.PI*i/data.nodes.length;
-    return [node.id,{x:320+215*Math.cos(angle),y:185+134*Math.sin(angle)}];
+    const angle = 2*Math.PI*i/data.nodes.length - Math.PI/2;
+    return [node.id,{x:320+ringX*Math.cos(angle),y:185+ringY*Math.sin(angle)}];
   }));
   const title = (id: string) => data?.nodes.find(node => node.id === id)?.title ?? id;
   const peak = Math.max(1e-6, ...(data?.nodes.map(node => node.pagerank) ?? [1]));
@@ -348,13 +356,19 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
             // 与选中节点相连的边加深：在 20 个节点里顺着一条线找关系，比看表快。
             const active = picked && (edge.source === picked || edge.target === picked);
             return <line key={i} x1={a.x} y1={a.y} x2={b.x-18*(b.x-a.x)/length} y2={b.y-18*(b.y-a.y)/length}
-              stroke={active ? '#31573e' : '#83a06a'} strokeWidth={active ? 3 : 2} markerEnd="url(#citation-arrow)"/>;
+              stroke={active ? '#31573e' : '#83a06a'}
+              // 20 个节点、64 条边在环上必然交叉，全部实心画出来是一团网，
+              // 反而看不清结构。默认压到 0.35，选中后与它无关的边再降到 0.1——
+              // 于是"没选中时看分布，选中后看关系"，同一张图承担两次判断。
+              strokeOpacity={picked ? (active ? 1 : 0.1) : 0.35}
+              strokeWidth={active ? 3 : 1.4} markerEnd="url(#citation-arrow)"/>;
           })}
           {data.nodes.map((node,i) => {
             const point = points.get(node.id)!;
             const {color} = role(node);
             // 圆半径按 PageRank 缩放：一眼能看出差距，而不是所有节点一样大只换编号。
-            const radius = 11 + 13 * (node.pagerank / peak);
+            // 节点多时整体收一档，否则 20 个圆会把环挤满、边全被遮住。
+            const radius = (11 + 13 * (node.pagerank / peak)) * (1 - 0.18 * spread);
             const core = data.core.includes(node.id);
             const light = ['member','frontier','isolated'].includes(node.role);
             return <g key={node.id} role="button" tabIndex={0} style={{cursor:'pointer'}}
