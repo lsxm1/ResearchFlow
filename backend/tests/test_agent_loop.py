@@ -821,5 +821,31 @@ class LineageTest(unittest.TestCase):
         self.assertTrue(run.lineage['open_problems'])
 
 
+class FailureReasonTest(unittest.TestCase):
+    """失败任务必须说得出"为什么"，而且"为什么"要能指导用户下一步。
+
+    原来所有异常都被兜底成同一句"任务中止，未生成未经验证的答案"。实测撞过一次
+    DeepSeek 抖动，界面上看不出是模型超时还是模型自己否决，只能盲重试。
+    """
+
+    def test_known_failures_get_actionable_reasons(self):
+        import httpx
+
+        from app.agent import _brief_reason
+
+        self.assertEqual(_brief_reason(httpx.ReadTimeout('')), '模型调用超时')
+        self.assertEqual(_brief_reason(TimeoutError()), '模型调用超时')
+        self.assertEqual(_brief_reason(RuntimeError('429 Too Many Requests')), '模型调用被限流')
+        self.assertEqual(_brief_reason(httpx.ConnectError('')), '模型服务连接失败')
+
+    def test_unknown_failure_keeps_type_but_hides_server_paths(self):
+        from app.agent import _brief_reason
+
+        self.assertEqual(_brief_reason(ValueError('bad json')), 'ValueError: bad json')
+        # 路径绝不能跟着异常文本进浏览器。
+        leaked = 'FileNotFoundError: C:\\Users\\someone\\rf-agent\\data\\x.pdf'
+        self.assertEqual(_brief_reason(FileNotFoundError(leaked)), 'FileNotFoundError')
+
+
 if __name__ == '__main__':
     unittest.main()

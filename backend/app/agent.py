@@ -26,6 +26,26 @@ MAX_FOLLOWUP_SEARCHES = 2
 qa_deadline: ContextVar[float | None] = ContextVar('qa_deadline', default=None)
 
 
+def _brief_reason(exc: Exception) -> str:
+    """把异常压成一句能给人看的中文原因，不带堆栈、不带服务器路径。
+
+    前端只需要回答一个问题：这是"模型那边出了状况，重试可能好"，
+    还是"这次真的答不出来"。类名对用户没意义，路径更不能露。
+    """
+    text = str(exc).strip().replace('\n', ' ')
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)) or 'timeout' in text.lower():
+        return '模型调用超时'
+    if '429' in text or 'rate limit' in text.lower():
+        return '模型调用被限流'
+    if isinstance(exc, (ConnectionError, httpx.ConnectError)) or 'connection' in text.lower():
+        return '模型服务连接失败'
+    # 带路径的异常只保留类名，避免把服务器目录结构送进浏览器。
+    leaks_path = (':' + '\\') in text or ('/' in text and 'http' not in text)
+    if not text or leaks_path:
+        return type(exc).__name__
+    return f'{type(exc).__name__}: {text[:80]}'
+
+
 def update(task_id, *, status=None, event=None, result=None):
     if event:
         # 同一条事件走两条路：写库（任务结束后可回看）+ 进内存流（执行中可实时看到）。
@@ -432,11 +452,17 @@ def execute(task_id: str):
             result['trace'] = loop_trace
         update(task_id, status='completed', result=result,
                event={'step': 'complete', 'message': '结果已保存，可点击来源查看PDF页面。', 'tool': 'save_result'})
-    except Exception:
+    except Exception as exc:
         log.exception('Task failed: %s', task_id)
+        # 中止原因必须能区分开，否则"模型调用超时"和"模型主动放弃作答"在界面上长得一样，
+        # 用户只能一遍遍重试。实测踩过：一次 DeepSeek 抖动让任务落到这里，事件里只写
+        # "任务中止，未生成未经验证的答案"，看不出是异常还是否决。
+        # 只暴露异常类型和截断后的一句话，不带堆栈、不带路径。
+        reason = _brief_reason(exc)
         update(task_id, status='failed', result={'mode': 'error', 'claims': [], 'evidence': [],
-               'warnings': ['原文证据任务执行失败，请重试。详细错误见后端日志。']},
-               event={'step': 'failed', 'message': '任务中止，未生成未经验证的答案。', 'tool': 'workflow'})
+               'warnings': [f'任务执行失败（{reason}），未生成未经验证的答案。详细错误见后端日志。']},
+               event={'step': 'failed', 'message': f'任务中止（{reason}），未生成未经验证的答案。',
+                      'tool': 'workflow'})
     finally:
         # 关闭事件流：SSE 端点据此收尾，否则前端会一直挂着连接等一个不会来的事件。
         stream.close(task_id)

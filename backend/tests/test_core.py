@@ -125,8 +125,13 @@ class CoreTests(unittest.TestCase):
         导致后面"版本去重"的断言看到别人的重复项而失败（实测 discover 模式必现）。
         这类污染最危险的地方是它会让人误以为是功能坏了。
         """
+        from app import documents
         from app.config import DB
         from app.db import init_db
+        # 清表前先等后台解析排队跑空。不等的话，上一个用例还没写完的解析线程会和
+        # 这次 DELETE 交错：它往刚被删掉的文档里写 pages，撞外键后整篇判 failed，
+        # 偶发表现成"这个用例的扫描件没识别成功"（实测几百次里出一次，最难查的那种）。
+        documents.PDF_POOL.submit(lambda: None).result(timeout=60)
         # 保险栓：清表是破坏性操作，必须确认当前库在临时目录下。
         # 曾经因为环境变量串了，把 data_test 里的测试文献整库清空过一次，
         # 之后所有端到端实验都返回 0 条证据，看起来像"检索坏了"，实际是数据没了。
