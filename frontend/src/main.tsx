@@ -33,6 +33,52 @@ const GUARDRAIL_LABEL: Record<string, string> = {
   injection: '证据含指令注入', integrity: '学术诚信边界',
   tool_scope: '工具越权', tool_format: '参数格式',
 };
+
+// 决策输出是 JSON，逐 token 打出来是 {"act / ion": "se / arch… 这样的碎片。
+// 直接显示等于给用户看电报码，所以边收边解析出"它选了什么动作、查什么词"，
+// 原始输出折叠在下面备查——这才是"思考过程可视化"，而不是把 JSON 糊上去。
+const ACTION_LABEL: Record<string, string> = {
+  search_evidence: '检索原文', read_section: '读整节', extract_table: '抽表格',
+  compare_papers: '逐字段对比', search_arxiv: '查 arXiv', trace_lineage: '追溯脉络',
+  lookup_metadata: '查学术元数据', make_diagram: '生成图脚本', finish: '准备作答',
+};
+
+function describeDelta(raw: string) {
+  const action = /"action"\s*:\s*"([a-z_]+)"/.exec(raw)?.[1];
+  const query = /"(?:query|section|fetch_id)"\s*:\s*"([^"]{1,60})/.exec(raw)?.[1];
+  const reason = /"reason"\s*:\s*"([^"]{1,80})/.exec(raw)?.[1];
+  return {action, query, reason};
+}
+
+/** 订阅任务 SSE：拿 step 事件与模型 token 增量，任务结束时回调刷新详情。 */
+function useTaskStream(taskId: string, onDone: () => void) {
+  const [tokens, setTokens] = useState('');
+  const [live, setLive] = useState<{step?: string; message: string; tool?: string}[]>([]);
+  const [open, setOpen] = useState(false);
+  // 回调放进 ref：否则每次渲染父组件换个箭头函数，effect 就会重连一次 SSE。
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    setTokens(''); setLive([]); setOpen(false);
+    if (!taskId) return;
+    const source = new EventSource(`/api/tasks/${taskId}/stream`);
+    setOpen(true);
+    source.onmessage = event => {
+      let payload: {phase?: string; delta?: string; step?: string; message?: string; tool?: string};
+      try { payload = JSON.parse(event.data); } catch { return; }
+      if (payload.phase === 'token' && payload.delta) {
+        setTokens(prev => prev + payload.delta!);
+      } else if (payload.message) {
+        setLive(prev => [...prev.slice(-40), {step: payload.step, message: payload.message!, tool: payload.tool}]);
+      }
+    };
+    source.addEventListener('end', () => {source.close(); setOpen(false); done.current();});
+    // SSE 断了不能让界面卡住：关掉连接，轮询兜底仍在跑。
+    source.onerror = () => {source.close(); setOpen(false);};
+    return () => source.close();
+  }, [taskId]);
+  return {tokens, live, open};
+}
 const views = {
   workspace: '文献与任务', reading: '联动阅读', versions: '版本对比', discovery: '检索与追踪',
   graph: '引用图谱', writing: '写作与绘图', roadmap: '模块计划',
@@ -214,6 +260,11 @@ function App() {
   const taskOutput = useRef<HTMLDivElement>(null);
   const paper = papers.find(x => x.id === current);
   const task = tasks.find(x => x.id === taskId);
+  // 只对"正在跑"的任务开 SSE。历史任务早就结束了，订阅它只会挂一个永远等不到
+  // end 的连接（进程内缓冲里没有它的记录，closed 会一直是 false）。
+  const taskRunning = !!taskId && !!task && !['completed', 'failed'].includes(task.status);
+  const {tokens, live, open} = useTaskStream(taskRunning ? taskId : '',
+    () => { void api<Task[]>('/tasks').then(setTasks).catch(() => {}); });
   const activePapers = papers.filter(item => !item.archived);
   const archivedPapers = papers.filter(item => item.archived);
   const archivedCount = archivedPapers.length;
@@ -531,6 +582,24 @@ function App() {
           {tasks.length > 0 && <div className="task-history"><label htmlFor="history">任务记录</label><select id="history" value={taskId} onChange={e => setTaskId(e.target.value)}><option value="">选择已保存的任务</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.question.slice(0,55)} · {t.status}</option>)}</select></div>}
           <div className="task-output" ref={taskOutput} aria-live="polite">{task ? <>
             <div className="output-title"><h3>执行记录</h3><span className={`state ${task.status}`}>{({queued:'排队中',running:'执行中',completed:'已完成',failed:'失败'} as Record<string,string>)[task.status]}</span></div>
+            {/* 实时区放在事件列表之前：放后面会随着轨迹增长被推到视口外，
+                用户看到的是历史事件在往下滚，反而看不到"现在正在做什么"。 */}
+            {open && <div className="live-trace" role="status">
+              {(() => {
+                const seen = describeDelta(tokens);
+                return <div className="live-head">
+                  <span className="live-dot"/>
+                  <span className="live-action">{seen.action
+                    ? `正在${ACTION_LABEL[seen.action] ?? seen.action}${seen.query ? `：${seen.query}` : ''}`
+                    : '模型正在判断下一步'}</span>
+                  <span className="live-count">{tokens.length} 字符</span>
+                </div>;
+              })()}
+              {live.length > 0 && <ol className="live-steps">{live.slice(-4).map((item,i) =>
+                <li key={i}>{item.message}</li>)}</ol>}
+              {!!tokens && <details className="live-raw"><summary>模型原始输出（边生成边显示）</summary>
+                <pre>{tokens}</pre></details>}
+            </div>}
             <ol className="timeline">{task.events.map((event,i) => <li key={i} data-agent={event.tool === 'agent' || event.step?.startsWith('act_') ? 'yes' : undefined}><strong>{event.tool === 'agent' ? '决策' : event.tool}</strong><span>{event.message}</span></li>)}</ol>
             {task.result?.trace && <details className="agent-trace" open>
               <summary>每步决策明细 · {task.result.trace.status === 'completed' ? (task.result.trace.origin === 'fallback' ? '已作答（证据兜底）' : '模型自主作答') : task.result.trace.status === 'no_answer' ? '明确未找到' : '预算耗尽'} · {task.result.trace.steps.length} 步</summary>
