@@ -10,8 +10,14 @@ import httpx
 from . import agent, arxiv
 from .compare_plan import DEFAULT_FIELDS, FIELDS, MAX_FIELDS, plan_with_model, requested_fields, target_from_question
 from .comparison_facts import (
-    FACETS, finding, grounded_findings, identify, identify_measurements, named_parameter_claims,
-    requested_parameter_variants, variant_matches,
+    FACETS,
+    finding,
+    grounded_findings,
+    identify,
+    identify_measurements,
+    named_parameter_claims,
+    requested_parameter_variants,
+    variant_matches,
 )
 from .config import model_config
 from .db import connect
@@ -225,8 +231,11 @@ def find_cells(task_id, papers, fields, queries, parameter_variants=(), training
             cell = {'document_id': paper['id'], 'status': 'missing', 'searched_queries': [query]}
             if scoped or key in FACETS:
                 if scoped:
-                    def on_lookup(tool, detail):
-                        event(task_id, tool, f'{paper["filename"]} {detail}')
+                    # 文件名用默认参数绑死。现在 on_lookup 是同步调用的，闭包读 paper
+                    # 不会出错；但只要以后有人把它改成延迟/异步回调，循环变量就会被
+                    # 覆盖成最后一篇，事件里显示的文件名跟着错，而且很难查。
+                    def on_lookup(tool, detail, name=paper['filename']):
+                        event(task_id, tool, f'{name} {detail}')
                     excerpts = experiment_excerpts(paper, training_scopes[paper['id']], key, evidence, on_lookup,
                                                    queries.get(key, ''))
                 else:

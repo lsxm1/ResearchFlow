@@ -13,8 +13,8 @@
 import os
 import sys
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]

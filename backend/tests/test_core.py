@@ -15,16 +15,15 @@ os.environ['RF_MODEL_MODE'] = 'disabled'
 
 import httpx
 import pymupdf
-from fastapi.testclient import TestClient
 from app.comparison import hardware_excerpt, summarize_cells
 from app.config import model_config
+from app.db import connect
 from app.documents import arxiv_page_title
 from app.library_tools import reference_title_span
-from app.db import connect
 from app.main import app
 from app.training_experiments import training_measurements
 from app.training_tables import grid_counts, ruled_counts
-
+from fastapi.testclient import TestClient
 
 # 决策循环上线后，下列测试验证的旧流水线机制（claims 逐条过滤、passage_id 短引用、
 # sufficient 判据）已被取代。它们对应的**能力**已在新协议下由 test_agent_loop.py 覆盖：
@@ -619,7 +618,7 @@ class CoreTests(unittest.TestCase):
             with (
                 self.subTest(warning=warning),
                 patch('app.agent.model_config', return_value=config),
-                patch('app.agent.call_model', side_effect=replies) as model,
+                patch('app.agent.call_model', side_effect=replies) as _model,
             ):
                 job = self.client.post('/api/tasks', json={'question': 'NVIDIA hardware', 'document_ids': [doc_id]})
                 task = wait_for(self.client, f"/api/tasks/{job.raise_for_status().json()['id']}", 'status', {'completed', 'failed'})
@@ -894,7 +893,7 @@ class CoreTests(unittest.TestCase):
         bert = ('Training of BERTBASE was performed on 4 Cloud TPUs (16 TPU chips total).13 '
                 'Training of BERTLARGE was performed on 16 Cloud TPUs (64 TPU chips total). '
                 'Each pre-training took 4 days to complete. We train for 1,000,000 steps.')
-        self.assertEqual(list(training_measurements(bert, 'BERT', 'large', 'hardware'))[0][0],
+        self.assertEqual(next(iter(training_measurements(bert, 'BERT', 'large', 'hardware')))[0],
                          {(16, 'tpu', ''), (64, 'tpu', 'chip')})
         self.assertEqual(list(training_measurements(bert, 'BERT', 'large', 'duration')), [(5760, '4 days')])
         self.assertEqual(list(training_measurements(bert, 'BERT', 'large', 'steps')), [])

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """正文引用 ↔ 参考文献条目，双向无损跳转的索引。
 
 官方原话里有「文献内文引用**一键无损跳转**」。"无损"这两个字是重点：跳到那一页
@@ -85,7 +84,7 @@ def index(doc_id):
         except (TypeError, ValueError):
             stored = set()
         # 块上存的是结构层抽好的，但更稳的是自己再扫一遍：老库可能没填这列。
-        numbers = sorted((stored | _numbers(row['text'] or '')))
+        numbers = sorted(stored | _numbers(row['text'] or ''))
         numbers = [number for number in numbers if 0 < number <= MAX_NUMBER]
         if numbers:
             snippet = re.sub(r'\s+', ' ', row['text'] or '')

@@ -9,9 +9,7 @@ from .retrieval import retrieve
 ADAM = re.compile(r'(?<![a-z0-9_])adam(?![a-z0-9_])')
 BETA = re.compile(r'(?<![a-z0-9_])(?:beta|β)(?:[\s_-]*(\d+))?(?![a-z0-9_])')
 QUESTION_WORDS = set(
-    'what is are were was did does the this paper use used set to for in during training '
-    'optimizer hyperparameter hyperparameters parameter parameters coefficient coefficients '
-    'value values and respectively of report reports reported its'.split()
+    ['what', 'is', 'are', 'were', 'was', 'did', 'does', 'the', 'this', 'paper', 'use', 'used', 'set', 'to', 'for', 'in', 'during', 'training', 'optimizer', 'hyperparameter', 'hyperparameters', 'parameter', 'parameters', 'coefficient', 'coefficients', 'value', 'values', 'and', 'respectively', 'of', 'report', 'reports', 'reported', 'its']
 )
 QUESTION_PHRASES = re.compile(
     r'这篇论文|该论文|本文|文中|优化器|超参数|训练时|训练|使用|采用|用了|设置|设为|取值|'
@@ -30,8 +28,7 @@ BETA_ASSIGNMENT = re.compile(
 )
 SETTINGS_END = re.compile(r'\b(?:while|whereas|versus|but|adamw?|sgd|rmsprop|adagrad)\b', re.I)
 WORD_VALUES = dict(zip(
-    'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
-    'seventeen eighteen nineteen twenty'.split(),
+    ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'],
     range(21), strict=True,
 ))
 NUMBER_WORD = '|'.join((*WORD_VALUES, 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety',

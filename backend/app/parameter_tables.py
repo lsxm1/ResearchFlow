@@ -1,7 +1,7 @@
 """Locate a paper's maximum or requested parameter count in a labeled table."""
-from decimal import Decimal
 import logging
 import re
+from decimal import Decimal
 
 from .comparison_facts import PARAMETER_SCALES, PARAMETER_UNIT, model_key, normalized_evidence, variant_matches
 from .db import connect

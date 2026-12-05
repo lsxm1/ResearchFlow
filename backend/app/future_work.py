@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Future Work 创见：提炼、跨论文去重、以及"是否已被后续论文解决"的判定。
 
 官方模块五的原话是「自动提炼**去重**的 Future Work 创见」「结合时间线自动排除
@@ -48,13 +47,14 @@ surrounding each token"，`neighborhood`→`window` 一个词都对不上，只�
 调用预算由 ``RF_FUTURE_WORK_MAX_CHECKS``（默认 12）封顶，一个 idea 最多复核
 若干篇后继；超出预算的直接保持 ``unchecked`` 并说明"预算用尽"。
 """
+import logging
 import os
 import re
-import logging
+from itertools import pairwise
 
+from . import lineage
 from .db import connect
 from .documents import words
-from . import lineage
 
 log = logging.getLogger(__name__)
 
@@ -76,24 +76,7 @@ PLAN = re.compile(r'\b(?:we|i)\s+(?:plan|intend|hope|expect|leave)\b|\bfuture (?
                   r'|\bremains? (?:open|unclear|unresolved)\b|\bopen (?:question|problem|issue)\b', re.I)
 
 # 功能词 + 学术套话。它们在任何两句同领域的英文里都会重合，留着只会制造假匹配。
-STOP = set('''
-about above after again against all also although among another any are because been before being
-below between both but can could did does doing down during each either else even every few for
-from further had has have having here how however into its itself just like made make makes many
-may might more most much must neither never none nor not now off once only onto other our ours out
-over own per put rather same shall she should since some such than that the their them then there
-these they this those though through thus too under until upon very was were what when where which
-while who whom why will with within without would you your
-model models method methods approach approaches paper papers work works task tasks data dataset
-datasets result results performance training train trained test tests testing experiment experiments
-experimental study studies analysis analyses problem problems issue issues direction directions
-future propose proposed proposes present presented introduce introduced show shown shows demonstrate
-demonstrates develop developed design designed apply applied extend extended address tackle solve
-achieve achieve improved improve improvement improvements new novel different large small better best
-good great significant significantly importantly finally moreover furthermore therefore thus overall
-first second third next recent recently current currently existing previous prior based using used use
-uses also additional additionally similar various several multiple general specific particular
-'''.split())
+STOP = set(['about', 'above', 'after', 'again', 'against', 'all', 'also', 'although', 'among', 'another', 'any', 'are', 'because', 'been', 'before', 'being', 'below', 'between', 'both', 'but', 'can', 'could', 'did', 'does', 'doing', 'down', 'during', 'each', 'either', 'else', 'even', 'every', 'few', 'for', 'from', 'further', 'had', 'has', 'have', 'having', 'here', 'how', 'however', 'into', 'its', 'itself', 'just', 'like', 'made', 'make', 'makes', 'many', 'may', 'might', 'more', 'most', 'much', 'must', 'neither', 'never', 'none', 'nor', 'not', 'now', 'off', 'once', 'only', 'onto', 'other', 'our', 'ours', 'out', 'over', 'own', 'per', 'put', 'rather', 'same', 'shall', 'she', 'should', 'since', 'some', 'such', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'though', 'through', 'thus', 'too', 'under', 'until', 'upon', 'very', 'was', 'were', 'what', 'when', 'where', 'which', 'while', 'who', 'whom', 'why', 'will', 'with', 'within', 'without', 'would', 'you', 'your', 'model', 'models', 'method', 'methods', 'approach', 'approaches', 'paper', 'papers', 'work', 'works', 'task', 'tasks', 'data', 'dataset', 'datasets', 'result', 'results', 'performance', 'training', 'train', 'trained', 'test', 'tests', 'testing', 'experiment', 'experiments', 'experimental', 'study', 'studies', 'analysis', 'analyses', 'problem', 'problems', 'issue', 'issues', 'direction', 'directions', 'future', 'propose', 'proposed', 'proposes', 'present', 'presented', 'introduce', 'introduced', 'show', 'shown', 'shows', 'demonstrate', 'demonstrates', 'develop', 'developed', 'design', 'designed', 'apply', 'applied', 'extend', 'extended', 'address', 'tackle', 'solve', 'achieve', 'achieve', 'improved', 'improve', 'improvement', 'improvements', 'new', 'novel', 'different', 'large', 'small', 'better', 'best', 'good', 'great', 'significant', 'significantly', 'importantly', 'finally', 'moreover', 'furthermore', 'therefore', 'thus', 'overall', 'first', 'second', 'third', 'next', 'recent', 'recently', 'current', 'currently', 'existing', 'previous', 'prior', 'based', 'using', 'used', 'use', 'uses', 'also', 'additional', 'additionally', 'similar', 'various', 'several', 'multiple', 'general', 'specific', 'particular'])
 
 ACRONYM = re.compile(r'\b([A-Z][A-Z0-9]{1,7})\b')
 
@@ -166,7 +149,7 @@ def terms(text):
             found.add(token)
     # 中文按二元组取词：words() 把中文切成单字，单字重合太多，二元组才有区分度。
     han = [token for token in tokens if '\u4e00' <= token <= '\u9fff']
-    found.update(''.join(pair) for pair in zip(han, han[1:]))
+    found.update(''.join(pair) for pair in pairwise(han))
     return found
 
 
@@ -252,7 +235,7 @@ def phrases(text, common=frozenset()):
     """
     kept = terms(text) - common
     sequence = [token for token in words(re.sub(r'(\w)-\s+(\w)', r'\1\2', text or '')) if token in kept]
-    return {f'{left} {right}' for left, right in zip(sequence, sequence[1:])}
+    return {f'{left} {right}' for left, right in pairwise(sequence)}
 
 
 def claims(idea_terms, doc_id, common=frozenset(), limit=2, idea_phrases=frozenset()):
@@ -471,9 +454,6 @@ def _verdict(group, citers, common=frozenset(), budget=None):
     """
     group = sorted(group, key=lambda item: (item['timeline'] or {}).get('key') or 0)
     head = group[0]
-    sources = [{'document_id': item['document_id'], 'title': item['title'], 'page': item['page'],
-                'quote': item['quote'], 'arxiv_id': item['arxiv_id'],
-                'timeline': (item['timeline'] or {}).get('label')} for item in group]
 
     if head['timeline'] is None:
         return {'verdict': 'unchecked', 'solved_by': [], 'still_open_in': [], 'examined': [],
@@ -502,7 +482,7 @@ def _verdict(group, citers, common=frozenset(), budget=None):
         if hits:
             candidates.append((info['timeline']['key'], doc_id, info, hits[0]))
 
-    for key, doc_id, info, hit in sorted(candidates, key=lambda item: item[0]):
+    for _key, doc_id, info, hit in sorted(candidates, key=lambda item: item[0]):
         # 这篇论文自己也把它列为未来工作 —— 自相矛盾时按"还开放"处理，宁可少判。
         if any(item['paper_key'] == info['paper_key'] for item in group):
             continue
@@ -564,7 +544,7 @@ def _verdict(group, citers, common=frozenset(), budget=None):
                 'why': why + '此后再没有论文把它列为未来工作。'}
     if later_than_solution:
         return {'verdict': 'open', 'solved_by': solved,
-                'still_open_in': [later_than_solution[0]] + still_open, 'examined': examined,
+                'still_open_in': [later_than_solution[0], *still_open], 'examined': examined,
                 'covers': {'wanted': [], 'covered': []},
                 'why': f"《{later_than_solution[0]['title']}》"
                        f"（{later_than_solution[0]['timeline']}）自己也把这条列为未来工作，"

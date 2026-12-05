@@ -7,11 +7,13 @@ import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
+
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import agent, comparison, discovery, documents, prompts, reproducibility, stream, tools, version_diff, workspace
+
+from . import agent, discovery, documents, prompts, reproducibility, stream, tools, version_diff, workspace
 from .compare_plan import MAX_PAPERS
 from .config import MAX_UPLOAD, ROOT, UPLOADS, model_config
 from .db import connect, document, init_db, task

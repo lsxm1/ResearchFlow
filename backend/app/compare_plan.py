@@ -1,7 +1,7 @@
 """Bounded paper and field selection for natural-language comparison requests."""
-from dataclasses import dataclass
 import os
 import re
+from dataclasses import dataclass
 
 from . import agent, arxiv
 from .documents import words

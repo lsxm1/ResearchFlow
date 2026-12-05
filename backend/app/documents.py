@@ -8,7 +8,9 @@ import sqlite3
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
 import pymupdf
+
 from . import structure
 from .config import OCR_LANG, TESSDATA, UPLOADS
 from .db import connect, write_guard
@@ -159,7 +161,7 @@ def refresh_arxiv_titles():
 
 def parse_document(doc_id: str):
     try:
-        with connect() as con:
+        with write_guard(), connect() as con:
             row = con.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
             if row is None:
                 return
@@ -174,7 +176,10 @@ def parse_document(doc_id: str):
         if not claimed:
             log.info('Skip parse for %s: another run owns it', doc_id)
             return
-        with connect() as con:
+        # 这两段写也必须走写锁。单看它是"解析前的清理"，但解析线程与 API 线程同时在跑，
+        # WAL 下两个写者撞车就是 `attempt to write a readonly database`——
+        # 实测在没有这层锁时，回归里每几十次就有一篇文献被误判成解析失败。
+        with write_guard(), connect() as con:
             con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM blocks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM pages WHERE document_id=?', (doc_id,))
@@ -282,7 +287,7 @@ def build_structure(doc_id: str):
             rows = con.execute('SELECT page, source FROM pages WHERE document_id=?', (doc_id,)).fetchall()
         ocr_pages = {row['page'] for row in rows if row['source'] == 'ocr'}
         with pymupdf.open(UPLOADS / f'{doc_id}.pdf') as pdf:
-            blocks, base_size = structure.build_document_blocks(
+            blocks, _base_size = structure.build_document_blocks(
                 pdf, ocr_pages=ocr_pages, textpage_factory=ocr_textpage)
         if not blocks:
             return 0

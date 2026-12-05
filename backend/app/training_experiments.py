@@ -1,6 +1,6 @@
 """Bind training measurements to explicitly named variants within a source block."""
-from decimal import Decimal
 import re
+from decimal import Decimal
 
 from .comparison_facts import AMOUNT, FACETS, TIME, model_key, normalized_evidence
 from .qa_facts import HARDWARE_QUANTITY, hardware_quantities
@@ -51,8 +51,8 @@ def training_measurements(text, family, size, metric):
     for clause in SENTENCE.split(normalized):
         named = {match[match.lastgroup] for match in variant.finditer(clause)}
         shared = size in block_sizes and len(block_sizes) > 1 and not named and (
-            metric == 'hardware' and SHARED_HARDWARE.search(clause)
-            or metric == 'duration' and size in seen and len(seen) > 1 and SHARED_DURATION.search(clause)
+            (metric == 'hardware' and SHARED_HARDWARE.search(clause))
+            or (metric == 'duration' and size in seen and len(seen) > 1 and SHARED_DURATION.search(clause))
         )
         seen.update(named)
         if not TRAINING.search(clause) or (named != {size} and not shared):

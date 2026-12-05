@@ -83,7 +83,7 @@ def main():
             time.sleep(.4)
         print('导航项:', tab.eval("Array.from(document.querySelectorAll('.nav-item')).map(b=>b.innerText).join(' / ')"))
 
-        opened = tab.eval("[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('版本对比'))?.click(); 'ok'")
+        _opened = tab.eval("[...document.querySelectorAll('.nav-item')].find(b=>b.innerText.includes('版本对比'))?.click(); 'ok'")
         for _ in range(40):
             if tab.eval("document.querySelectorAll('.diff-chunk').length"):
                 break

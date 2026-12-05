@@ -14,7 +14,8 @@
 版本史从 v6 起真实记录。更早的版本在代码里已被覆盖，无法严格还原，
 这里不补造；审计记录宁可短，不能假。
 """
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 HEAD = (
     'You are a research agent. Choose the next action as JSON only.\n'

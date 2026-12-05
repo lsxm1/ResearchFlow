@@ -2,15 +2,16 @@
 import hashlib
 import json
 import re
+from itertools import pairwise
 
 import pymupdf
 
+from . import future_work as future_work_tool
+from . import graph_metrics
 from .comparison_facts import MODEL_SIZE, PARAMETER_UNIT, normalized_evidence
 from .config import UPLOADS
 from .db import connect
 from .documents import words
-from . import future_work as future_work_tool
-from . import graph_metrics
 
 REFERENCE_HEADING = re.compile(r'^\s*(?:\d+[.\s]+)?(?:references|bibliography|参考文献)\s*$', re.I | re.M)
 APPENDIX = re.compile(r'^\s*(?:appendix\b|[A-Z]\.\d+\s+)', re.I | re.M)
@@ -244,7 +245,7 @@ def merged_parameter_table(page, table):
         counts = sorted(page.get_text('words', clip=parameter_box), key=lambda word: word[1])
         if not models or len(models) != len(counts):
             return None
-        if any(b[1] - a[1] <= 2 for a, b in zip(models, models[1:])):
+        if any(b[1] - a[1] <= 2 for a, b in pairwise(models)):
             return None
         for name, count in zip(models, counts, strict=True):
             if abs(name[1] - count[1]) > 2 or not re.fullmatch(rf'\d+(?:\.\d+)?(?:{PARAMETER_UNIT})', count[4], re.I):

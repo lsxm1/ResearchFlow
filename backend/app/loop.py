@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import guardrails, prompts, router
+
 # 设备数量/训练步数校验来自省赛版本（qa_facts），重构时漏接了，这里接回来。
 # 它们比临时写的正则可靠：能区分 '16 TPU chips' 与 '16 GPUs'、'8 块 GPU' 与 '八块 GPU'。
 from .qa_facts import WORD_VALUES, hardware_quantities
@@ -63,7 +64,7 @@ STOPWORDS_EN = {
     'which', 'their', 'there', 'then', 'than', 'them', 'they', 'will', 'would', 'could',
     'should', 'about', 'into', 'over', 'also', 'such', 'more', 'most', 'some', 'other',
     'using', 'used', 'uses', 'does', 'did', 'because', 'while', 'when', 'where', 'what',
-    'according', 'reported', 'reports', 'stated', 'stated', 'paper', 'papers', 'evidence',
+    'according', 'reported', 'reports', 'stated', 'paper', 'papers', 'evidence',
     'author', 'authors', 'however', 'therefore', 'based', 'both', 'each', 'only', 'same',
 }
 
@@ -72,7 +73,7 @@ META_VOCAB = {    'evidence', 'states', 'stated', 'names', 'named', 'mentions', 
     'described', 'lists', 'listed', 'gives', 'given', 'provides', 'provided', 'contains',
     'explicitly', 'techniques', 'technique', 'details', 'information', 'answer', 'question',
     'paper', 'source', 'passage', 'reports', 'reported', 'according', 'based', 'above',
-    'shows', 'shown', 'indicates', 'specified', 'available', 'states', 'describes',
+    'shows', 'shown', 'indicates', 'specified', 'available',
 }
 
 
@@ -235,8 +236,6 @@ def trim(text: str, limit: int = TOOL_RESULT_CHARS, anchor: str = '') -> str:
         return text
     # 关键句：含数字 + 单位，或含全大写缩写（TPU/GPU/P100），或含关键词 hardware/parameters 等
     sentences = re.split(r'(?<=[.;])\s+', text)
-    key = [s for s in sentences
-           if re.search(r'\d', s) and re.search(r'[A-Za-z]{2,}', s)]
     anchor_words = [w for w in re.findall(r'[A-Za-z]{4,}', anchor.lower())]
     scored = []
     for sentence in sentences:

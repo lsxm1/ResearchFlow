@@ -1,8 +1,8 @@
 """Recognize explicit comparison facts while retaining their verbatim source blocks."""
-from dataclasses import dataclass
-from decimal import Decimal
 import re
 import unicodedata
+from dataclasses import dataclass
+from decimal import Decimal
 
 
 @dataclass(frozen=True)

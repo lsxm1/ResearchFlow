@@ -12,6 +12,7 @@
 import re
 import sys
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 
 import pymupdf
@@ -50,7 +51,7 @@ def stat_page(page):
     def disorder(order):
         """统计"相邻两块栏号来回跳"的次数：来回跳 = 读者读到断句。"""
         cols = [column(b) for b in order if column(b) >= 0]
-        return sum(1 for a, b in zip(cols, cols[1:]) if a != b)
+        return sum(1 for a, b in pairwise(cols) if a != b)
 
     return {
         'blocks': len(blocks),

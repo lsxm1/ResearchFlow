@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
+
 from .db import connect
 from .documents import words
 
@@ -40,7 +41,7 @@ ALIASES = {
     'parameters': 'parameters params total 110m 340m',
     '参数量': 'parameters params total',
 }
-STOP = set('the a an is are was were of to and in for with on how what does do it this that used using use'.split())
+STOP = set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'of', 'to', 'and', 'in', 'for', 'with', 'on', 'how', 'what', 'does', 'do', 'it', 'this', 'that', 'used', 'using', 'use'])
 FORMS = {'trained': 'train', 'training': 'train', 'trains': 'train', 'models': 'model',
          'gpus': 'gpu', 'parameters': 'parameter', 'hyperparameters': 'hyperparameter'}
 CHUNK_SELECT = '''SELECT c.*, d.title, d.filename, p.source FROM chunks c JOIN documents d ON d.id=c.document_id

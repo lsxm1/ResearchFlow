@@ -12,6 +12,7 @@ import re
 from .compare_plan import FIELDS
 from .comparison import find_cells
 from .db import connect
+
 # 决策循环里的检索走混合通道（BM25 + LSA，RRF 融合）；
 # 对比/写作等规则流程仍用纯 BM25，避免一次改动波及全部出口。
 from .retrieval import retrieve_hybrid as retrieve
@@ -313,7 +314,7 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
         fields = [_canonical_field(f) for f in fields]
         available = sorted(FIELDS)
         if not fields:
-            from .compare_plan import requested_fields, DEFAULT_FIELDS
+            from .compare_plan import DEFAULT_FIELDS, requested_fields
             fields = list(requested_fields(question) or DEFAULT_FIELDS)
         unknown = [f for f in fields if f not in FIELDS]
         if unknown:
@@ -376,7 +377,7 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             # findings 是增强项（跨论文结论），取不到不应让整张表作废
             findings = []
         summary = '\n'.join(lines) or '没有取到任何字段'
-        return {'evidence': ev + [{'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
+        return {'evidence': [*ev, {'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
                                     'kind': 'comparison_summary', 'source': 'comparison',
                                     'text': '结构化对比结果：\n' + summary}],
                 'comparison': {'papers': columns, 'rows': cells, 'findings': findings,

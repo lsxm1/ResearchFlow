@@ -11,8 +11,8 @@ import json
 import os
 import sys
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -830,7 +830,6 @@ class FailureReasonTest(unittest.TestCase):
 
     def test_known_failures_get_actionable_reasons(self):
         import httpx
-
         from app.agent import _brief_reason
 
         self.assertEqual(_brief_reason(httpx.ReadTimeout('')), '模型调用超时')
@@ -899,6 +898,34 @@ class GuardrailWiringTest(unittest.TestCase):
         # 判 no_answer 是裁判认为没有证据支撑（本就该如此），这里只断言"护栏没把任务打死"。
         self.assertNotEqual(run.status, 'failed')
         self.assertTrue(any(item.get('guardrail') == 'integrity' for item in run.guardrails))
+
+
+class TrimTest(unittest.TestCase):
+    """工具返回给模型的文本会被截断，截断逻辑坏了不会报错，只会让答案变差。
+
+    实测踩过：一次 lint 自动修复把 `sentences = ...` 的缩进改到了 if 块里，
+    于是 trim 抛 UnboundLocalError，决策循环整体降级成 evidence_only——
+    对比任务因此拿不到对比表，而 291 项测试当时全绿（没有一条覆盖长文本路径）。
+    """
+
+    def test_short_text_is_returned_verbatim(self):
+        from app.loop import trim
+        self.assertEqual(trim('short text', limit=500), 'short text')
+
+    def test_numeric_sentences_survive_the_cut(self):
+        from app.loop import trim
+        filler = 'Background material with no figures at all. ' * 40
+        decisive = 'The model was trained on 8 NVIDIA P100 GPUs for 100k steps. '
+        out = trim(filler + decisive * 3, limit=260, anchor='hardware')
+        self.assertLessEqual(len(out), 300)
+        self.assertIn('P100', out, '含设备数量的句子必须优先保留，否则答案会失去依据')
+
+    def test_anchor_words_are_weighted(self):
+        from app.loop import trim
+        filler = 'Generic discussion of architectures and training regimes. ' * 30
+        picked = 'The feed-forward inner dimension is 2048 in the base model. '
+        out = trim(filler + picked * 2, limit=240, anchor='feed-forward dimension')
+        self.assertIn('2048', out)
 
 
 if __name__ == '__main__':

@@ -108,7 +108,7 @@ class DiffTest(unittest.TestCase):
     def test_substantive_rewrite_is_reported(self):
         left = [unit('the model is based on recurrent networks in an encoder-decoder configuration.')]
         right = [unit('the model is based on networks that include an encoder and a decoder.')]
-        changes, same, renumbered = vd.diff(left, right)
+        changes, same, _renumbered = vd.diff(left, right)
         self.assertEqual(same, 0)
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0]['type'], 'changed')
@@ -134,7 +134,7 @@ class DiffTest(unittest.TestCase):
     def test_threshold_controls_pairing(self):
         left = [unit('attention lets every position attend to all positions at once.')]
         right = [unit('attention lets each position attend to all positions at once.')]
-        _, _, high = vd.diff(left, right, threshold=0.95)
+        _, _, _high = vd.diff(left, right, threshold=0.95)
         changes, _, _ = vd.diff(left, right, threshold=0.95)
         self.assertEqual(len(changes), 2)  # 门槛过高：认不出是同一句
         changes_low, _, _ = vd.diff(left, right, threshold=0.5)

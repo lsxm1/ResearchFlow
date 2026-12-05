@@ -7,8 +7,8 @@
 4. 批量翻译条数对不上时必须折半重试，绝不把错位的译文写进库。
 """
 import json
-import re
 import os
+import re
 import sys
 import unittest
 from pathlib import Path

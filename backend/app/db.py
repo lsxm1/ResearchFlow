@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+
 from .config import DB
 
 TRANSLATION_SCHEMA = '''CREATE TABLE IF NOT EXISTS translations (

@@ -1,0 +1,36 @@
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+# 数据目录与前端由各自的工具管，别让 ruff 扫进来。
+exclude = [".venv", "frontend", "data", "data_test", ".cache", "_rf", "_rf2", "交付包"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "BLE", "ISC", "LOG", "TRY"]
+
+# 每条忽略都写清原因。没有理由的忽略，过三个月就没人敢动了。
+ignore = [
+    "E501",    # 行宽：长注释与长正则按可读性手动折行，不交给工具硬切
+    "ISC004",  # 长正则拆成多行字面量拼接（隐式拼接）是有意的，合并后反而读不了
+    "BLE001",  # 外部服务降级处刻意捕宽异常，且每处都有注释说明为什么不能窄
+    "SIM105",  # 少数清理路径上 try/except/pass 比 contextlib.suppress 更直观
+    "RUF001",  # 中文全角标点在正文里是正常的，不是错别字
+    "RUF002",
+    "RUF003",
+    "TRY003",  # 长错误消息直接内联，比抽常量更贴近上下文
+    "TRY300",  # try 块末尾 return 是常见写法
+    "LOG015",  # 模块级 logger 已统一用 getLogger(__name__)
+    "RUF100",  # 不用 unused-noqa：本文件忽略了不少规则，那些 noqa 是写给未来重新启用时看的
+    "TRY301",  # 用异常做控制流：raise 后由统一的 except 落库失败状态，是有意设计
+    "TRY004",  # 参数校验抛 ValueError，FastAPI 会把它转成 422，比 TypeError 更合适
+    "E741",    # 单字母变量在版面/矩阵计算里是惯例，改成 row/box 反而更长
+    "B008",    # FastAPI 的 File()/Form() 必须写在默认参数位置，这是它的依赖注入方式
+    "SIM102",  # 嵌套 if 在长条件表达式下比合并更好读
+    "SIM108",  # 条件表达式会削弱可读性的地方保留 if/else
+    "SIM113",  # 手动计数的循环在需要 index 做别的事时更直白
+    "SIM212",  # 三目运算左右顺序按语义写，不按工具偏好调
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里断言长字符串、脚本里打印中文，都不必受这些约束。
+"backend/tests/*" = ["E402", "F401", "B011", "RUF012"]  # RUF012：测试类用可变类属性做共享夹具是有意的
+"scripts/*" = ["E402", "F401", "T201"]

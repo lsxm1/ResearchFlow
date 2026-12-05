@@ -299,7 +299,7 @@ def main():
         time.sleep(3.0)
         tab.wait("document.querySelectorAll('.nav-item').length > 0", 30)
 
-        graph, report = check_graph(tab)
+        graph, _report = check_graph(tab)
         repro = check_reproducibility(tab)
         cites = check_citations(tab)
 

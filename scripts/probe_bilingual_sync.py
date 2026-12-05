@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_bilingual import EDGE, PORT, Tab, wait_port, URL  # noqa: E402
+from check_bilingual import EDGE, PORT, URL, Tab, wait_port  # noqa: E402
 
 PROBE = """
 (async () => {
@@ -44,7 +44,8 @@ def main(doc_title='Attention'):
         req = urllib.request.Request(f'http://127.0.0.1:{PORT}/json/new?{URL}', method='PUT')
         info = json.loads(urllib.request.urlopen(req, timeout=5).read())
         tab = Tab(info['webSocketDebuggerUrl'])
-        tab.call('Page.enable'); tab.call('Runtime.enable')
+        tab.call('Page.enable')
+        tab.call('Runtime.enable')
         time.sleep(3.5)
         for _ in range(30):
             if tab.eval("document.querySelectorAll('.nav-item').length"):

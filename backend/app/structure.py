@@ -77,14 +77,6 @@ def _line_size(line):
     return max(sizes) if sizes else 0.0
 
 
-def _line_bold(line):
-    for span in line['spans']:
-        name = span['font'].lower()
-        if 'bold' in name or 'black' in name or 'semibold' in name:
-            return True
-    return False
-
-
 def body_size(doc, pages=(0, 1, 2), textpage_pairs=None):
     """正文基准字号：取抽样页里字符数最多的字号。
 
@@ -146,10 +138,6 @@ def column_edges(lines, page_width):
             return None
         left_x, right_x = median(near_left), median(near_right)
     return left_x, right_x
-
-
-def is_two_column(lines, page_width):
-    return column_edges(lines, page_width) is not None
 
 
 def page_lines(page, textpage=None):
@@ -465,9 +453,7 @@ def _looks_like_table_junk(text):
     if text.count('[') + text.count(']') + text.count('’') >= 2:
         return True
     # 单引号、数学记号密集，且词数很少
-    if (text.count('\u2019') + text.count('\u2018')) >= 1 and len(text.split()) <= 3:
-        return True
-    return False
+    return (text.count('\u2019') + text.count('\u2018')) >= 1 and len(text.split()) <= 3
 
 
 def ref_markers(text):
@@ -733,16 +719,3 @@ def _sample_textpages(doc, ocr_pages, textpage_factory):
         except Exception:  # noqa: BLE001 - 取不到就退回默认字号
             log.warning('OCR sample failed for page %s', index + 1, exc_info=True)
     return held
-    state = {'stack': [], 'title_done': False}
-    reference_started = False
-    all_blocks = []
-    for index in range(len(doc)):
-        blocks, reference_started = build_blocks(doc, index, base, reference_started,
-                                                 textpage=textpages.get(index))
-        figures = page_figures(doc, index)
-        if figures:
-            blocks = merge_figures(blocks, figures)
-        if blocks:
-            assign_tree(blocks, state)
-        all_blocks.extend(blocks)
-    return all_blocks, base
