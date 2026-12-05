@@ -404,7 +404,10 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
     lines = [f'目标论文：《{target["title"]}》']
     if problems:
         lines.append('它自己留下的开放问题：')
-        marks = {'solved': '已被后续论文解决', 'open': '仍开放', 'unchecked': '无法判定'}
+        # partial 必须在这里登记：漏一个键就是 KeyError，而它恰恰是"做了一半"这种
+        # 最容易被写成"已解决"的情形（Transformer 的多模态那条）。
+        marks = {'solved': '已被后续论文解决', 'partial': '部分已解决',
+                 'open': '仍开放', 'unchecked': '无法判定'}
         for index, item in enumerate(problems, 1):
             status = item['status']
             lines.append(f'  [{index}] 第 {item["page"]} 页「{item["cue"]}」：{item["quote"]}')

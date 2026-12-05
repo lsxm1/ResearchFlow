@@ -100,6 +100,8 @@
 .cite-badge.cited { background: #e6f2e2; color: #3c7448; }
 .cite-badge.absent { background: #f0f1ec; color: #8a9184; }
 .cite-badge.unknown { background: #faf1dd; color: #8d7440; }
+/* 「部分已解决」必须和「已解决」在颜色上分开：只做了一半却说做完了，是最容易骗人的错法。 */
+.cite-badge.partial { background: #fdeedd; color: #9a6220; }
 
 /* 轨迹：系统推导的原因（深色）与模型自述（浅色）要能一眼分开 */
 .timeline li span.step-effect { color: #356b4c; font-size: 10px; }
@@ -166,3 +168,41 @@
 .diff-preview .read-scroll { height: min(56vh,560px); }
 @media(max-width:1250px) { .diff-stats { grid-template-columns: repeat(3, minmax(0,1fr)); } .diff-body { grid-template-columns: 1fr; } .diff-sections { position: static; } }
 @media(max-width:760px) { .diff-stats { grid-template-columns: repeat(2, minmax(0,1fr)); } .diff-bar select { max-width: 150px; } }
+
+/* 核心文献筛选表：数字必须横向对齐，否则评委没法一眼比大小 */
+.metric-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
+.metric-table th { text-align: left; font-weight: 600; color: #6b7266; padding: 4px 6px; border-bottom: 1px solid #dfe3da; white-space: nowrap; }
+.metric-table td { padding: 4px 6px; border-bottom: 1px solid #eef0ea; vertical-align: top; }
+.metric-table td:nth-child(n+4) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.core-row td { background: #f4f7f0; }
+.role-chip { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 9px; white-space: nowrap; }
+
+/* 代码复现性：仓库一行一个，星数与提交时间靠右对齐才比得出来 */
+.repro-card { border: 1px solid #dfe3da; border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: #fafbf7; }
+.repro-repo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; font-size: 11px; }
+.repro-repo a { color: #31573e; font-weight: 600; }
+
+/* 结构阅读：正文里的 [n] 是按钮，但和普通链接要区分开 —— 它会在页内跳，不开新标签 */
+.cite-reader { max-height: 68vh; overflow-y: auto; padding-right: 6px; }
+.struct-block { margin: 0 0 8px; line-height: 1.55; }
+.struct-block.kind-heading { font-size: 13px; margin-top: 14px; color: #2f3a2e; }
+.struct-block.kind-formula, .struct-block.kind-figure, .struct-block.kind-table {
+  font-size: 10px; background: #f5f6f1; padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; }
+.cite-jump { border: 0; padding: 0 2px; background: #e9f0e4; color: #31573e; font-size: 10px;
+  border-radius: 3px; cursor: pointer; font-weight: 600; }
+.cite-jump:hover { background: #d5e4cd; }
+.ref-list { border-top: 1px dashed #dfe3da; margin-top: 14px; padding-top: 10px; }
+.ref-entry { padding: 6px 8px; border-radius: 6px; }
+.ref-entry .ref-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ref-entry p { margin: 4px 0 0; font-size: 10px; color: #51594d; line-height: 1.5; }
+/* 跳转后闪一下：不然滚过去了也不知道该看哪一行 */
+@keyframes cite-flash { from { background: #fdefd0; } to { background: transparent; } }
+.flash { animation: cite-flash 1.8s ease-out; }
+
+/* 代码复现性（单篇）：一行结论 + 可展开的理由，不占阅读空间 */
+.repro-note { margin: 6px 0 2px; font-size: 11px; }
+.repro-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.repro-head a { color: #31573e; font-weight: 600; }
+.link-button { border: 0; background: none; color: #6b7266; font-size: 10px; cursor: pointer; text-decoration: underline; }
+.repro-detail { margin-top: 6px; padding: 6px 8px; background: #fafbf7; border-radius: 6px; }
+.repro-detail p { margin: 2px 0; font-size: 10px; color: #51594d; }

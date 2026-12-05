@@ -23,8 +23,13 @@ PORT = 9336
 URL = 'http://127.0.0.1:8016/'
 BASE = 'http://127.0.0.1:8016'
 # 收进 Longformer（arXiv:2004.05150，2020-04）是有意的：它是 Transformer 那两条未来工作
-# 的真实后继，也是这段话能否被证伪的关键——它引用了 Transformer，但正文里没有一句
-# 与"局部窗口注意力"共用词的成果句，所以正确的输出应该是「无法判定」而不是「已解决」。
+# 的真实后继，也是这三个状态能否被区分开的关键——
+#   · "把自注意力限制在局部窗口"：Longformer 真的做了，但它写的是 fixed-size window
+#     attention，词面对不上，只能靠模型复核认出来 → solved；
+#   · "把模型用到图像/音频/视频"：原文同时提了"局部受限注意力"，Longformer 只做了那半边，
+#     多模态一个都没碰 → partial（做了一部分，不能说做完）；
+#   · BERT 那条：确实没做 → unchecked。
+# 三种状态各出一条，才算把"时间线消歧"这件事做成了可证伪的。
 SCOPE = ['932d5277d7754835be457434e294b7f9', 'testtrans', 'b70265c8c7f447f4b13c3c8e41108dd4',
          '6412e7e7b05b448cb2611392ccd3e82e']
 SHOT = Path(__file__).resolve().parents[1] / 'docs' / '未来工作判定.png'
@@ -151,10 +156,16 @@ def main():
         summary = report['summary']
         ok = (f"{summary['raw']} 条" in shown['note']
               and f"去重后 {summary['deduped']} 条" in shown['note']
-              and f"{summary['solved']} 条已被" in shown['note'])
+              and f"{summary['solved']} 条已被" in shown['note']
+              and (not summary.get('partial') or f"{summary['partial']} 条部分解决" in shown['note']))
         print('与接口一致:', ok)
         print('去重生效:', summary['merged'] > 0 and shown['cards'] == summary['deduped'])
-        print('无证据不判:', all(idea['verdict'] != 'solved' or idea['solved_by'] for idea in report['ideas']))
+        print('无证据不判:', all(idea['verdict'] not in ('solved', 'partial') or idea['solved_by']
+                             for idea in report['ideas']))
+        print('三态可分:', summary['solved'] > 0 and summary['partial'] > 0 and summary['unchecked'] > 0)
+        print('徽章与判定一致:', sorted(shown['badges']) == sorted(
+            {'solved': '已被解决', 'partial': '部分已解决', 'open': '仍开放', 'unchecked': '无法判定'}[i['verdict']]
+            for i in report['ideas']))
 
         tab.eval("""(() => { const h = [...document.querySelectorAll('h3')]
             .find(x => x.innerText.includes('Future Work')); h?.scrollIntoView({block:'start'});

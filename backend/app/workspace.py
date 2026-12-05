@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import agent, arxiv, authoring, bilingual, discovery, library_tools
+from . import agent, arxiv, authoring, bilingual, discovery, intext, library_tools
 from .comparison import local_paper
 from .db import connect
 from .documents import PDF_POOL
@@ -83,6 +83,24 @@ def page_image(doc_id: str, page: int):
     check_page(doc_id, page)
     return Response(pdf_operation(library_tools.render_page, doc_id, page), media_type='image/png',
                     headers={'Cache-Control': 'private, max-age=300'})
+
+
+@router.get('/read/{doc_id}/citations')
+def citation_index(doc_id: str):
+    """正文引用 ↔ 参考文献条目的双向索引。
+
+    "一键无损跳转"的关键不在跳，而在**无损**：跳到第 12 页不算数，要跳到那一条。
+    对不上的编号（正文引用了库里没有的条目）不会做成可点，而是如实列出来 ——
+    与其猜一个页码相近的条目带人过去，不如承认这条没解析出来。
+    """
+    paper(doc_id)
+    return intext.index(doc_id)
+
+
+@router.get('/read/{doc_id}/blocks')
+def page_blocks(doc_id: str, page: int = Query(1, ge=1)):
+    check_page(doc_id, page)
+    return {'blocks': intext.page_blocks(doc_id, page)}
 
 
 @router.get('/read/{doc_id}/pages/{page}/structure')
@@ -411,7 +429,8 @@ def lineage_report(task, base_url):
     if box.get('open_problems'):
         # 变量名不能叫 marks：下面"后来者是否读过它"用的是引用三态的 marks，
         # 同名覆盖会让 True 查不到，所有已引用的边都被写成「无法核对」。
-        states = {'solved': '已被后续论文解决', 'open': '仍开放', 'unchecked': '无法判定'}
+        states = {'solved': '已被后续论文解决', 'partial': '部分已解决（只覆盖原文列出的部分落点）',
+                  'open': '仍开放', 'unchecked': '无法判定'}
         lines.extend(('', '## 它自己留下的遗留问题'))
         for index, item in enumerate(box['open_problems'], 1):
             status = item.get('status') or {}

@@ -262,14 +262,36 @@ export function Discovery({open}: {open: OpenPaper}) {
 }
 
 type Idea = {document_id: string; title: string; page: number; quote: string; cue: string; timeline: string | null;
-  duplicates: number; terms: string[]; verdict: 'solved' | 'open' | 'unchecked'; why: string;
+  duplicates: number; terms: string[]; verdict: 'solved' | 'partial' | 'open' | 'unchecked'; why: string;
+  covers?: {wanted: string[]; covered: string[]};
   sources: {document_id: string; title: string; page: number; quote: string; arxiv_id: string; timeline: string | null}[];
-  solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[];
+  solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[];
+    checked_by?: 'words' | 'model'; model_reason?: string}[];
   still_open_in: {document_id: string; title: string; page: number; timeline: string}[];
   examined: {document_id: string; title: string; timeline: string}[]};
 
-type GraphData = {nodes: (Pick<Paper,'id'|'title'> & {rank: number})[]; edges: {source: string; target: string; page: number; quote: string}[];
-  overview: string[]; ideas: Idea[]; summary: {raw: number; deduped: number; merged: number; solved: number; open: number; unchecked: number}; method: string};
+type GraphNode = Pick<Paper,'id'|'title'> & {rank: number; pagerank: number; in_degree: number; out_degree: number;
+  betweenness: number | null; closeness: number | null; role: Role; reason: string;
+  versions: {id: string; version: number | null; title: string}[];
+  cited_span: {from: string; to: string; years: number; count: number} | null};
+type Role = 'foundation' | 'bridge' | 'hub' | 'source' | 'member' | 'frontier' | 'isolated';
+type GraphData = {nodes: GraphNode[]; edges: {source: string; target: string; page: number; quote: string; from_document?: string}[];
+  overview: string[]; ideas: Idea[]; summary: {raw: number; deduped: number; merged: number; solved: number; partial: number;
+    open: number; unchecked: number; by_model: number}; method: string;
+  core: string[]; diagnosis: {nodes: number; edges: number; components: number; isolated: string[];
+    cycle: boolean; note: string}};
+
+// 角色 -> 颜色 + 中文名。图上和图例必须用同一套，否则"深色那个是什么"要另外解释。
+// 每个角色配好底色与字色：浅底配白字会糊成一片，深底配深字同样读不出。
+const ROLE: Record<Role,{label: string; color: string; ink: string}> = {
+  foundation: {label: '基石', color: '#31573e', ink: '#ffffff'},
+  bridge: {label: '桥梁', color: '#4f7a5f', ink: '#ffffff'},
+  hub: {label: '综述/入口', color: '#7d9a72', ink: '#ffffff'},
+  source: {label: '源头', color: '#9ab08d', ink: '#24301f'},
+  member: {label: '成员', color: '#c3cfb8', ink: '#24301f'},
+  frontier: {label: '最新一层', color: '#d8dfd2', ink: '#24301f'},
+  isolated: {label: '孤立', color: '#e5e7e0', ink: '#5a6255'},
+};
 
 export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
   const [data,setData] = useState<GraphData>();
@@ -280,6 +302,8 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
     return [node.id,{x:320+215*Math.cos(angle),y:185+134*Math.sin(angle)}];
   }));
   const title = (id: string) => data?.nodes.find(node => node.id === id)?.title ?? id;
+  const peak = Math.max(1e-6, ...(data?.nodes.map(node => node.pagerank) ?? [1]));
+  const role = (node: GraphNode) => ROLE[node.role] ?? ROLE.member;
   return <section className="tool-box">
     <h2>局域引用图谱</h2>
     <div className="tool-actions"><span>当前纳入 {ids.length} 篇。可在文献库中勾选范围。</span>
@@ -300,10 +324,36 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
           })}
           {data.nodes.map((node,i) => {
             const point = points.get(node.id)!;
-            return <g key={node.id}><circle cx={point.x} cy={point.y} r="16" fill="#31573e"/><text x={point.x} y={point.y+4} textAnchor="middle" fill="#fff" fontSize="10">{i+1}</text></g>;
+            const {color} = role(node);
+            // 圆半径按 PageRank 缩放：一眼能看出差距，而不是所有节点一样大只换编号。
+            const radius = 11 + 13 * (node.pagerank / peak);
+            const core = data.core.includes(node.id);
+            const light = ['member','frontier','isolated'].includes(node.role);
+            return <g key={node.id}>
+              {core && <circle cx={point.x} cy={point.y} r={radius+4.5} fill="none" stroke="#31573e" strokeWidth="1.4" strokeDasharray="3 3"/>}
+              <circle cx={point.x} cy={point.y} r={radius} fill={color} stroke={core ? '#1f3325' : 'none'} strokeWidth="2"/>
+              <text x={point.x} y={point.y+4} textAnchor="middle" fill={light ? '#24301f' : '#fff'} fontSize="10">{i+1}</text>
+            </g>;
           })}
         </svg>
-        <div><h3>库内 PageRank</h3>{data.nodes.map((node,i) => <p key={node.id}><button onClick={() => open(node.id,1)}>{i+1}. {node.title} · {node.rank.toFixed(3)}</button></p>)}</div>
+        <div>
+          <h3>核心文献筛选</h3>
+          <p className="result-note">基石节点（虚线外圈）要求 PageRank 与被引次数同时进前列，单一指标不算。</p>
+          <table className="metric-table"><thead><tr><th>#</th><th>文献</th><th>角色</th><th>PageRank</th><th>被引</th><th>引</th><th>介数</th><th>被引跨度</th></tr></thead>
+            <tbody>{data.nodes.map((node,i) => <tr key={node.id} className={data.core.includes(node.id) ? 'core-row' : ''}>
+              <td>{i+1}</td>
+              <td><button onClick={() => open(node.id,1)}>{node.title}</button>
+                {node.versions.length > 1 && <span className="result-note"> · 合并 {node.versions.length} 个版本</span>}</td>
+              <td><span className="role-chip" style={{background: role(node).color, color: role(node).ink}}>{role(node).label}</span></td>
+              <td>{node.pagerank.toFixed(3)}</td><td>{node.in_degree}</td><td>{node.out_degree}</td>
+              <td>{node.betweenness === null ? '—' : node.betweenness.toFixed(3)}</td>
+              <td>{node.cited_span ? `${node.cited_span.from} → ${node.cited_span.to}（${node.cited_span.years} 年）` : '—'}</td>
+            </tr>)}</tbody>
+          </table>
+          {data.nodes.slice(0,4).map(node => <p className="result-note" key={node.id}>
+            <strong>{node.title}</strong>：{node.reason}</p>)}
+          <p className="result-note">{data.diagnosis.note}</p>
+        </div>
       </div>
       <h3>引用证据与简述</h3>
       {!data.edges.length && <p>当前范围内没有找到可核对的引用边。</p>}
@@ -313,11 +363,16 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
       {data.overview.map((line,i) => <p key={i}>{line}</p>)}
       <h3>Future Work 创见（去重后按时间线消歧）</h3>
       <p className="result-note">原文共 {data.summary.raw} 条自述方向，跨论文/跨版本去重后 {data.summary.deduped} 条：
-        {data.summary.solved} 条已被后续论文解决、{data.summary.open} 条仍开放、{data.summary.unchecked} 条无法判定。
+        {data.summary.solved} 条已被后续论文解决
+        {data.summary.partial ? `、${data.summary.partial} 条部分解决` : ''}
+        、{data.summary.open} 条仍开放、{data.summary.unchecked} 条无法判定
+        {data.summary.by_model ? `（其中 ${data.summary.by_model} 条由模型复核确认，非词面硬匹配）` : ''}。
         {data.method}</p>
       {data.ideas.map((item,i) => {
-        const tone = item.verdict === 'solved' ? 'cited' : item.verdict === 'open' ? 'unknown' : 'absent';
-        const label = item.verdict === 'solved' ? '已被解决' : item.verdict === 'open' ? '仍开放' : '无法判定';
+        const tone = item.verdict === 'solved' ? 'cited' : item.verdict === 'partial' ? 'partial'
+          : item.verdict === 'open' ? 'unknown' : 'absent';
+        const label = item.verdict === 'solved' ? '已被解决' : item.verdict === 'partial' ? '部分已解决'
+          : item.verdict === 'open' ? '仍开放' : '无法判定';
         return <article className="tool-result idea" key={i}>
           <div className="lineage-head"><strong>{item.verdict === 'solved' && item.solved_by.length
             ? `原提出：${item.title}（${item.timeline}）`
@@ -332,10 +387,14 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
               return <button key={source.document_id} onClick={() => open(source.document_id,source.page)}>
                 {same ? '同一论文另一版本' : source.title.slice(0,20)}（{source.timeline ?? '无编号'}）第 {source.page} 页</button>;
             })}</span>}
+          {!!item.covers?.wanted.length && <span className="result-note">
+            原文落点：{item.covers.wanted.join('、')}　证据覆盖：{item.covers.covered.length
+              ? item.covers.covered.join('、') : '一个都没提到'}</span>}
           <span className="result-note">{item.why}</span>
           {item.solved_by.map(hit => <div key={hit.document_id}>
             <blockquote><strong>{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0,240)}
-              <span className="result-note">共用词：{(hit.shared_phrases?.length ? hit.shared_phrases : hit.shared_terms ?? []).join('、')}</span></blockquote>
+              <span className="result-note">共用词：{(hit.shared_phrases?.length ? hit.shared_phrases : hit.shared_terms ?? []).join('、') || '无（模型复核，非词面命中）'}
+                {hit.checked_by === 'model' ? ` · 模型复核：${hit.model_reason ?? ''}` : ''}</span></blockquote>
             <button onClick={() => open(hit.document_id,hit.page)}>核对成果句</button>
           </div>)}
         </article>;

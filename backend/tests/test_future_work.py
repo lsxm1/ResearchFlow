@@ -13,6 +13,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 from uuid import uuid4
 
@@ -41,6 +42,9 @@ def reset():
     with connect() as con:
         con.execute('DELETE FROM chunks')
         con.execute('DELETE FROM documents')
+        # 复核结论会落库（同一问题不重复问模型），所以清库时必须一起清；
+        # 不清的话上一个用例"选中"的结论会让下一个用例直接变成 solved。
+        con.execute('DELETE FROM future_work_checks')
     fw.reset_cache()
 
 
@@ -251,6 +255,188 @@ class CitersTest(unittest.TestCase):
         edges = [{'source': A, 'target': A, 'page': 1}]
         citers = fw.citers_from_edges(edges, [{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'}])
         self.assertEqual(citers, {})
+
+
+class RecheckTest(unittest.TestCase):
+    """模型复核：只补"改写后一个词都对不上"的盲区，且不许越权陈述。
+
+    这一组用例针对的是复核最容易出的四类错：
+    1. 关掉复核时悄悄变了结论（应该完全等价于纯词面）；
+    2. 模型说"没做"却仍被判成已解决；
+    3. 模型挂了把整个请求带崩，或者被当成"没解决"；
+    4. 模型返回一个不存在的编号，被我们当成有效证据。
+    """
+
+    # 真实改写（Transformer 2017 → ViT 2020 那条线）：提出者说"打算用到图像和音频"，
+    # 做掉它的论文写的是"切成 patch 网格，用同一个编码器分类"。同义词换了一整套
+    # （image→photograph/patch、apply→split/classify），词面判据一个词都对不上。
+    IDEA = ('We plan to apply this architecture to images and audio in future work, where the '
+            'input is far longer than a single sentence.')
+    CLAIM = ('We split each photograph into a grid of patches, embed them linearly, and classify '
+             'them with a standard transformer encoder.')
+
+    def setUp(self):
+        reset()
+        add_document(A, 'Attention', '1706.03762')
+        add_document(B, 'Longformer', '2004.05150')
+        add_chunk(A, 9, self.IDEA, section='4')
+        add_chunk(B, 2, self.CLAIM, section='3', seq=1)
+        self._env = {name: os.environ.get(name) for name in
+                     ('RF_FUTURE_WORK_RECHECK', 'RF_FUTURE_WORK_MAX_CHECKS')}
+        self._asks = []
+
+    def tearDown(self):
+        for name, value in self._env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        fw._ask_model = self._ask_model_original if hasattr(self, '_ask_model_original') else fw._ask_model
+        fw.reset_cache()
+
+    def _offline(self):
+        """先证明纯词面判据在这个夹具上确实判不出来 —— 否则下面的用例毫无意义。"""
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '0'
+        fw.reset_cache()
+        idea = self._build()['ideas'][0]
+        self.assertEqual(idea['verdict'], 'unchecked', idea['quote'])
+        self.assertTrue(idea['examined'])
+        return idea
+
+    def _build(self):
+        return fw.build([{'id': A, 'title': 'Attention', 'arxiv_id': '1706.03762'},
+                         {'id': B, 'title': 'Longformer', 'arxiv_id': '2004.05150'}],
+                        {A: citer(B, 'Longformer', '2004.05150')})
+
+    def _patch(self, answer):
+        self._ask_model_original = fw._ask_model
+
+        def fake(idea_quote, candidates):
+            self._asks.append((idea_quote, candidates))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer(candidates) if callable(answer) else answer
+
+        fw._ask_model = fake
+
+    def test_model_recheck_recovers_paraphrase(self):
+        self._offline()
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        fw.reset_cache()
+        self._patch(lambda candidates: (candidates[0], 'fixed-size window = local attention'))
+        report = self._build()
+        idea = report['ideas'][0]
+        self.assertEqual(idea['verdict'], 'solved')
+        evidence = idea['solved_by'][0]
+        self.assertEqual(evidence['checked_by'], 'model')
+        self.assertEqual(evidence['quote'], self.CLAIM)
+        # 页码来自本地数据，不是模型说的。
+        self.assertEqual(evidence['page'], 2)
+        self.assertIn('模型复核', idea['why'])
+        self.assertEqual(report['summary']['by_model'], 1)
+
+    def test_model_says_none_keeps_unchecked(self):
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        fw.reset_cache()
+        self._patch(lambda candidates: (None, 'none'))
+        idea = self._build()['ideas'][0]
+        self.assertEqual(idea['verdict'], 'unchecked')
+        self.assertIn('模型复核也未', idea['why'])
+
+    def test_model_failure_degrades_instead_of_crashing(self):
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        fw.reset_cache()
+        self._patch(RuntimeError('connection refused'))
+        # 失败必须留痕：既不能吞掉，也不能让请求 500。
+        with self.assertLogs('app.future_work', 'WARNING') as logs:
+            idea = self._build()['ideas'][0]
+        self.assertEqual(idea['verdict'], 'unchecked')
+        self.assertIn('recheck failed', logs.output[0])
+
+    def test_out_of_range_index_is_not_evidence(self):
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        fw.reset_cache()
+        # 模型返回一个不存在的编号：必须当成"没选中"，不许拿它编一句原文。
+        with mock.patch('app.agent.call_model', return_value={'match': 99, 'why': 'x'}):
+            picked, _ = fw._ask_model('idea', [{'page': 1, 'text': 'candidate'}])
+        self.assertIsNone(picked)
+
+    def test_budget_exhaustion_stops_asking(self):
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        os.environ['RF_FUTURE_WORK_MAX_CHECKS'] = '0'
+        fw.reset_cache()
+        self._patch(lambda candidates: (None, 'none'))
+        idea = self._build()['ideas'][0]
+        self.assertEqual(idea['verdict'], 'unchecked')
+        self.assertIn('用尽', idea['why'])
+        self.assertEqual(self._asks, [])
+
+    def test_solved_by_words_does_not_spend_a_call(self):
+        # 词面已经找到证据时不该再花一次调用 —— 这是"花得起"的前提。
+        reset()
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '1'
+        add_document(A, 'Sparse Attention', '1901.00001')
+        add_document(B, 'Speech Transformer', '2005.00002')
+        add_chunk(A, 9, 'We plan to extend sparse attention to the speech recognition domain so '
+                        'that long audio sequences are processed without chunking them into windows.',
+                  section='6')
+        add_chunk(B, 2, 'We apply sparse attention to speech recognition and reduce the word error '
+                        'rate by twelve percent over the recurrent baseline.', section='3', seq=1)
+        fw.reset_cache()
+        self._patch(lambda candidates: (candidates[0], 'x'))
+        report = fw.build([{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'},
+                           {'id': B, 'title': 'B', 'arxiv_id': '2005.00002'}],
+                          {A: citer(B, 'B', '2005.00002')})
+        self.assertEqual(report['ideas'][0]['verdict'], 'solved')
+        self.assertEqual(report['ideas'][0]['solved_by'][0]['checked_by'], 'words')
+        self.assertEqual(self._asks, [])
+
+    def test_disabled_mode_is_stated_on_the_panel(self):
+        os.environ['RF_FUTURE_WORK_RECHECK'] = '0'
+        fw.reset_cache()
+        self.assertIn('模型复核已关闭', self._build()['method'])
+
+
+class ScopeTest(unittest.TestCase):
+    """一句未来工作常列好几个落点。证据只落到一个，不能说这条方向做完了。
+
+    真实触发点：Transformer 第 7 节那句同时提"扩展到图像/音频/视频"和"研究局部受限
+    注意力"。Longformer 只做了后者，早期实现把它整条判成"已被解决"—— 这是本轮
+    在真模型上抓到的误判，也是这一组用例的来源。
+    """
+
+    IDEA = ('We plan to extend this retrieval pipeline to other archives such as patents '
+            'and court filings in future work.')
+
+    def _run(self, evidence):
+        reset()
+        add_document(A, 'Retrieval Pipeline', '1901.00001')
+        add_document(B, 'Later System', '2005.00002')
+        add_chunk(A, 8, self.IDEA, section='7')
+        add_chunk(B, 3, evidence, section='2', seq=1)
+        return fw.build([{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'},
+                         {'id': B, 'title': 'B', 'arxiv_id': '2005.00002'}],
+                        {A: citer(B, 'B', '2005.00002')})['ideas'][0]
+
+    def test_elements_are_parsed_from_enumeration(self):
+        self.assertEqual(fw.elements('such as images, audio and video'), ['images', 'audio', 'video'])
+        self.assertEqual(fw.elements('we plan to do more'), [])
+
+    def test_partial_when_evidence_misses_the_listed_targets(self):
+        idea = self._run('We extend the retrieval pipeline to a much larger archive and report '
+                         'a nine point gain over the previous system.')
+        self.assertEqual(idea['verdict'], 'partial', idea['why'])
+        self.assertEqual(idea['covers']['wanted'], ['patents', 'filings'])
+        self.assertEqual(idea['covers']['covered'], [])
+        self.assertIn('部分已解决', idea['why'])
+        # 证据本身仍然是有效的，不能因为判了 partial 就不给人看。
+        self.assertTrue(idea['solved_by'])
+
+    def test_solved_when_evidence_covers_every_listed_target(self):
+        idea = self._run('We extend the retrieval pipeline to patents and court filings, '
+                         'and report a nine point gain over the previous system.')
+        self.assertEqual(idea['verdict'], 'solved', idea['why'])
+        self.assertEqual(idea['covers']['covered'], ['patents', 'filings'])
 
 
 if __name__ == '__main__':

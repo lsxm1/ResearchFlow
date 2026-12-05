@@ -14,6 +14,22 @@ type SectionRow = {section: string; changed: number; added: number; removed: num
   total: number; page_old: number | null; page_new: number | null};
 type Version = {id: string; title: string; filename: string; version?: number | null;
   page_count: number; arxiv_id?: string | null; archived?: number; reason?: string};
+type Repo = {owner: string; repo: string; url: string; page: number; context: string;
+  state: 'official' | 'likely' | 'third_party' | 'unverified' | 'archived'; reachable: boolean;
+  claims_paper: boolean; authored: boolean; stars?: number; pushed_at?: string;
+  description?: string; archived?: boolean; language?: string; error?: string};
+type Repro = {document_id: string; title: string | null; arxiv_id: string | null;
+  verdict: 'official' | 'likely' | 'unverified' | 'promised' | 'silent';
+  why: string; repos: Repo[]; network: boolean};
+type ReproChange = {old: Repro; new: Repro; moved: number; changed: boolean};
+
+// 结论 -> 徽章文案与配色。断网（unverified）必须是灰的，不能和"有代码"混色。
+const REPRO: Record<Repro['verdict'],[string,string]> = {
+  official: ['官方实现已核验', 'cited'], likely: ['疑似实现·归属未证实', 'unknown'],
+  unverified: ['未联网核验', 'absent'], promised: ['仅承诺公开', 'partial'],
+  silent: ['正文未提代码', 'absent'],
+};
+
 type Diff = {
   old: Version; new: Version;
   stats: {old_units: number; new_units: number; unchanged: number; renumbered: number;
@@ -70,6 +86,7 @@ export function VersionDiff({papers, open}: {papers: Paper[]; open: (id: string,
   const [only, setOnly] = useState<SectionRow['section'] | ''>('');
   const [types, setTypes] = useState<Record<DiffItem['type'], boolean>>({changed: true, added: true, removed: true});
   const [pages, setPages] = useState<{old: number | null; new: number | null}>({old: null, new: null});
+  const [repro, setRepro] = useState<ReproChange | null>(null);
 
   useEffect(() => {
     if (initial) { setOldId(initial[0]); setNewId(initial[1]); }
@@ -85,6 +102,16 @@ export function VersionDiff({papers, open}: {papers: Paper[]; open: (id: string,
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [oldId, newId, threshold]);
+
+  // 代码复现性单独拉：它要访问 GitHub，慢于本地逐句对齐，不能拖住版本差异的渲染。
+  useEffect(() => {
+    if (!oldId || !newId || oldId === newId) { setRepro(null); return; }
+    let alive = true;
+    api<ReproChange>(`/documents/${oldId}/reproducibility/${newId}`)
+      .then(payload => { if (alive) setRepro(payload); })
+      .catch(() => { if (alive) setRepro(null); });
+    return () => { alive = false; };
+  }, [oldId, newId]);
 
   const chunks = (diff?.chunks ?? []).filter(chunk =>
     types[chunk.type] && (!only || chunk.section === only));
@@ -103,6 +130,34 @@ export function VersionDiff({papers, open}: {papers: Paper[]; open: (id: string,
         {THRESHOLDS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
       </select></label>
     </div>
+
+    {repro && <section className="repro-card">
+      <div className="diff-bar"><strong>代码复现性</strong>
+        <span className={`cite-badge ${REPRO[repro.old.verdict][1]}`}>旧版：{REPRO[repro.old.verdict][0]}</span>
+        <span className="diff-arrow" aria-hidden="true">→</span>
+        <span className={`cite-badge ${REPRO[repro.new.verdict][1]}`}>新版：{REPRO[repro.new.verdict][0]}</span>
+        {repro.changed && <span className="result-note">{repro.moved > 0
+          ? '两版之间这项有推进' : '两版之间这项出现退步'}</span>}
+        {!repro.new.network && <span className="result-note">本次未访问 GitHub，只按正文判断，不代表没有代码。</span>}
+      </div>
+      {[['旧版', repro.old], ['新版', repro.new]].map(([side, item]) => {
+        const report = item as Repro;
+        return <div key={side as string}>
+          <p className="result-note"><strong>{side as string}</strong>：{report.why}</p>
+          {report.repos.map(repo => <div className="repro-repo" key={`${side}-${repo.url}`}>
+            <a href={repo.url} target="_blank" rel="noreferrer">{repo.owner}/{repo.repo}</a>
+            <span className={`cite-badge ${repo.state === 'official' ? 'cited' : repo.state === 'third_party' ? 'absent' : 'unknown'}`}>
+              {repo.state === 'official' ? '官方' : repo.state === 'likely' ? '疑似'
+                : repo.state === 'third_party' ? '第三方' : repo.state === 'archived' ? '已归档' : '未核验'}</span>
+            {typeof repo.stars === 'number' && <span className="result-note">{repo.stars.toLocaleString()} ★</span>}
+            {repo.pushed_at && <span className="result-note">最后提交 {repo.pushed_at.slice(0, 10)}</span>}
+            {repo.description && <span className="result-note">{repo.description}</span>}
+            {repo.error && <span className="result-note">{repo.error}</span>}
+            <button onClick={() => open(report.document_id, repo.page)}>论文第 {repo.page} 页</button>
+          </div>)}
+        </div>;
+      })}
+    </section>}
 
     {!papers.length && <p className="compose-note">文献库里还没有可检索的文献。</p>}
     {papers.length === 1 && <p className="compose-note">库里只有一篇文献。版本对比需要同一篇论文的两个版本（例如 arXiv 的 v1 与 v7），先导入另一版。</p>}

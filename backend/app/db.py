@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from .config import DB
 
@@ -20,6 +21,34 @@ BLOCK_TRANSLATION_SCHEMA = '''CREATE TABLE IF NOT EXISTS block_translations (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     PRIMARY KEY(document_id, block_id, language)
 )'''
+
+
+# 模型复核结论落库：同一个问题不该在两次刷新之间给出不同答案。
+# 这不是为了"藏抖动"，而是把"复核"变成一次可追溯的判断记录 —— 什么时候、用哪个模型、
+# 选了哪一句、理由是什么，都在表里，可查可推翻。
+FUTURE_WORK_CHECK_SCHEMA = '''CREATE TABLE IF NOT EXISTS future_work_checks (
+    cache_key TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    idea TEXT NOT NULL,
+    picked TEXT,
+    picked_page INTEGER,
+    reason TEXT,
+    model TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)'''
+
+
+# 解析线程（PDF_POOL）与请求线程会同时写同一个 SQLite 文件。WAL 允许一个写者和多个
+# 读者，但两个写者撞车时会抛 "attempt to write a readonly database"（Windows 上尤其
+# 容易出现，因为 -shm 是独占的）。实测在测试套件里偶发把一篇刚上传的文献判成 failed。
+# 这里给"成批写入"一条专用锁：粒度只覆盖解析写库，不拖慢普通读写。
+_WRITE_LOCK = threading.Lock()
+
+
+@contextmanager
+def write_guard():
+    with _WRITE_LOCK:
+        yield
 
 
 @contextmanager
@@ -118,6 +147,7 @@ def init_db():
         else:
             con.execute(TRANSLATION_SCHEMA)
         con.execute(BLOCK_TRANSLATION_SCHEMA)
+        con.execute(FUTURE_WORK_CHECK_SCHEMA)
 
 
 def document(row):

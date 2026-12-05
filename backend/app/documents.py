@@ -10,7 +10,7 @@ from pathlib import Path
 import pymupdf
 from . import structure
 from .config import TESSDATA, UPLOADS
-from .db import connect
+from .db import connect, write_guard
 
 log = logging.getLogger(__name__)
 # MuPDF is not safe to use concurrently from threads. One PDF worker serializes access.
@@ -150,7 +150,7 @@ def parse_document(doc_id: str):
                 # Keep at most 4096 bottom hashes, rather than holding an entire book in memory.
                 signature.update(fingerprint(text))
                 signature = set(sorted(signature)[:4096])
-                with connect() as con:
+                with write_guard(), connect() as con:
                     if not con.execute('SELECT 1 FROM documents WHERE id=?', (doc_id,)).fetchone():
                         return
                     con.execute('INSERT INTO pages(document_id,page,text,width,height,source) VALUES (?,?,?,?,?,?)',

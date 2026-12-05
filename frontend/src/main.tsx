@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { api, post } from './api';
 import { Discovery, Graph, Reading, Writing } from './ResearchTools';
 import { VersionDiff } from './VersionDiff';
+import { CiteReader } from './CiteReader';
+import { ReproNote } from './ReproNote';
 import './style.css';
 
 type Paper = {id: string; title: string; filename: string; status: string; page_count: number; processed_pages: number; text_pages: number; file_url: string; error?: string; version?: number; arxiv_id?: string | null; archived: boolean};
@@ -18,8 +20,8 @@ type Comparison = {
   rows: {key: string; label: string; cells: ComparisonCell[]}[];
   findings?: {label: string; text: string; citations: Citation[]}[];
 };
-type IdeaStatus = {verdict: 'solved' | 'open' | 'unchecked'; why: string; solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[]; still_open_in: {document_id: string; title: string; page: number; timeline: string}[]; examined: {document_id: string; title: string; timeline: string}[]};
-type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string; status?: IdeaStatus}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string; future_work?: {raw: number; deduped: number; merged: number; solved: number; open: number; unchecked: number}};
+type IdeaStatus = {verdict: 'solved' | 'partial' | 'open' | 'unchecked'; why: string; covers?: {wanted: string[]; covered: string[]}; solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[]}[]; still_open_in: {document_id: string; title: string; page: number; timeline: string}[]; examined: {document_id: string; title: string; timeline: string}[]};
+type Lineage = {target: {document_id: string; title: string; arxiv_id?: string}; open_problems: {page: number; section: string | null; quote: string; cue: string; status?: IdeaStatus}[]; successors: {document_id: string; title: string; arxiv_id?: string | null; cites_target: boolean | null; quote: string; page: number | null; why?: string; evidence_id?: string}[]; external: {id: string; title: string; in_library?: string | null}[]; note?: string; future_work?: {raw: number; deduped: number; merged: number; solved: number; partial: number; open: number; unchecked: number}};
 type Task = {id: string; question: string; document_ids: string[]; status: string; events: {step: string; message: string; tool: string; time: string}[]; result: null | {mode: string; claims: {text: string; source_id: string; quote: string; verified?: boolean}[]; evidence: Evidence[]; warnings: string[]; comparison?: Comparison; trace?: {status: string; origin?: string; limitation: string; queries: string[]; steps: {index: number; action: string; args: Record<string, unknown>; reason: string; elapsed_ms: number; degraded?: string | null; trigger?: string; effect?: string}[]}; lineage?: Lineage}};
 type Health = {model_mode: string; model_name?: string; version: string; ocr_available: boolean};
 type Duplicate = {document_id: string; title: string; filename: string; version?: number; similarity: number; recommendation: string};
@@ -67,7 +69,9 @@ function LineageMap({lineage, evidence, openEvidence}: {lineage: Lineage; eviden
   const tone = (value: boolean | null) => value === true ? ['已引用', 'cited'] : value === null ? ['无法核对', 'unknown'] : ['未出现', 'absent'];
   // 三态只用颜色 + 文案区分，不做隐藏：判不了的那条也要留在面板上，否则等于把"没查到"说成"没有了"。
   const ideaTone = (status?: IdeaStatus) => !status ? ['未判定', 'absent']
-    : status.verdict === 'solved' ? ['已被解决', 'cited'] : status.verdict === 'open' ? ['仍开放', 'unknown'] : ['无法判定', 'absent'];
+    : status.verdict === 'solved' ? ['已被解决', 'cited']
+    : status.verdict === 'partial' ? ['部分已解决', 'partial']
+    : status.verdict === 'open' ? ['仍开放', 'unknown'] : ['无法判定', 'absent'];
   return <section className="lineage">
     <div className="output-title"><h3>论文脉络</h3><span>{lineage.open_problems.length} 个遗留问题</span></div>
     <p className="result-note">遗留问题取自原文，点页码可核对；"是否已被后续论文解决"按 arXiv 时间线判断，附成果句与共用词，可人工推翻。</p>
@@ -78,6 +82,8 @@ function LineageMap({lineage, evidence, openEvidence}: {lineage: Lineage; eviden
         <div className="lineage-head"><strong>遗留问题 {index + 1} · 原文措辞「{item.cue}」</strong><span className={`cite-badge ${state}`}>{label}</span></div>
         <blockquote>{item.quote}</blockquote>
         <span className="result-note">第 {item.page} 页{item.section ? ` · ${item.section} 节` : ''}</span>
+        {!!item.status?.covers?.wanted.length && <span className="result-note">
+          原文落点：{item.status.covers.wanted.join('、')}　证据覆盖：{item.status.covers.covered.join('、') || '一个都没提到'}</span>}
         {item.status?.why && <span className="result-note">{item.status.why}</span>}
         {item.status?.solved_by.map(hit => <blockquote key={hit.document_id}>
           <strong>{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0, 220)}
@@ -191,7 +197,7 @@ function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [view, setView] = useState<View>('workspace');
-  const [readerMode, setReaderMode] = useState<'pdf' | 'text'>('pdf');
+  const [readerMode, setReaderMode] = useState<'pdf' | 'text' | 'struct'>('pdf');
   const [pageText, setPageText] = useState('');
   const [pageFromOcr, setPageFromOcr] = useState(false);
   const [duplicates, setDuplicates] = useState<Duplicate[]>([]);
@@ -404,7 +410,7 @@ function App() {
           </details>}</div>
           <div className="library-footer">{eligibleCount} 篇已选 · 当前为单用户本地工作区</div>
         </section>
-        <section className="panel reader"><div className="panel-heading"><div><h2>原文阅读</h2><p>{paper ? paper.filename : '查看证据对应的PDF页面'}</p></div><div className="segmented"><button className={readerMode === 'pdf' ? 'chosen' : ''} onClick={() => setReaderMode('pdf')}>PDF</button><button className={readerMode === 'text' ? 'chosen' : ''} onClick={() => setReaderMode('text')}>提取文本</button></div></div>
+        <section className="panel reader"><div className="panel-heading"><div><h2>原文阅读</h2><p>{paper ? paper.filename : '查看证据对应的PDF页面'}</p></div><div className="segmented"><button className={readerMode === 'pdf' ? 'chosen' : ''} onClick={() => setReaderMode('pdf')}>PDF</button><button className={readerMode === 'text' ? 'chosen' : ''} onClick={() => setReaderMode('text')}>提取文本</button><button className={readerMode === 'struct' ? 'chosen' : ''} onClick={() => setReaderMode('struct')} title="按结构块阅读，正文里的 [n] 可跳到对应参考文献条目">结构·引用</button></div></div>
           {paper ? <>
             <div className="reader-toolbar"><button onClick={() => jump(page-1)} disabled={page <= 1} aria-label="上一页">←</button><form onSubmit={e => {e.preventDefault(); jump(Number(pageInput));}}><input type="number" min="1" max={paper.page_count || 1} value={pageInput} onChange={e => setPageInput(e.target.value)} aria-label="PDF页码"/> / {paper.page_count || '…'} 页 <button type="submit">跳转</button></form><button onClick={() => jump(page+1)} disabled={page >= paper.page_count} aria-label="下一页">→</button><a href={`${paper.file_url}#page=${page}`} target="_blank" rel="noreferrer">新窗口 ↗</a></div>
             {paper.archived && <div className="reader-note">当前是归档版本。 <button disabled={changingVersion} onClick={() => void restoreVersion(paper.id)}>恢复到文献库</button></div>}
@@ -419,6 +425,7 @@ function App() {
                 <button disabled={changingVersion} onClick={() => void resolveVersion(paper.id, d.document_id)}>用当前版本替换</button>
               </div>
             </div>)}
+            <ReproNote doc={paper.id}/>
             {['needs_ocr', 'partial'].includes(paper.status) && <div className="reader-note">
               {health?.ocr_available
                 ? <>仍有页面需要识别。 <button onClick={() => void retryOcr(paper.id)}>重新进行 OCR ↗</button></>
@@ -429,7 +436,9 @@ function App() {
               {['ready', 'partial', 'needs_ocr'].includes(paper.status)
                 ? <img src={`/api/read/${paper.id}/pages/${page}/image`} alt={`${paper.filename} 第 ${page} 页`}/>
                 : <p className="reader-note">{paper.status === 'failed' ? '预览不可用，可在新窗口打开 PDF。' : '解析完成后显示页面预览。'}</p>}
-            </div> : <pre className="page-text">{pageText || '正在读取本页…'}</pre>}
+            </div> : readerMode === 'struct'
+              ? <CiteReader doc={paper.id} page={page} jump={jump}/>
+              : <pre className="page-text">{pageText || '正在读取本页…'}</pre>}
           </> : <div className="empty reader-empty"><div className="page-illustration"><span/><span/><span/><span/><span/></div><h3>原文始终在手边</h3><p>打开一篇文献，或点击检索结果中的出处。<br/>每条证据都保留论文、页码和原文片段。</p></div>}
         </section>
         <section className="panel agent"><div className="panel-heading"><div><h2>研究任务</h2><p>限定证据范围，让结果可核查</p></div><span className="tiny-mark">RF</span></div>

@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import agent, comparison, discovery, documents, prompts, stream, version_diff, workspace
+from . import agent, comparison, discovery, documents, prompts, reproducibility, stream, version_diff, workspace
 from .compare_plan import MAX_PAPERS
 from .config import MAX_UPLOAD, ROOT, UPLOADS, model_config
 from .db import connect, document, init_db, task
@@ -130,6 +130,36 @@ def document_versions(doc_id: str):
     """
     get_document(doc_id)
     return {'versions': version_diff.siblings(doc_id)}
+
+
+@app.get('/api/documents/{doc_id}/reproducibility')
+def document_reproducibility(doc_id: str, network: int = 1):
+    """这篇论文的代码能不能复现。
+
+    ``network=0`` 只做文本侧判断（有没有链接、有没有"代码可获取"的声明），
+    不访问 GitHub —— 答辩断网时界面仍然能给出一半结论，并明确标出"未联网核验"，
+    而不是整块变成空白。
+    """
+    get_document(doc_id)
+    try:
+        return reproducibility.assess(doc_id, probe_network=bool(network))
+    except Exception as exc:  # noqa: BLE001 - 复现性不该把整个文档页带崩
+        logging.warning('reproducibility failed for %s', doc_id, exc_info=True)
+        raise HTTPException(502, f'核验代码仓库时出错：{exc.__class__.__name__}') from exc
+
+
+@app.get('/api/documents/{old_id}/reproducibility/{new_id}')
+def document_reproducibility_change(old_id: str, new_id: str, network: int = 1):
+    """跨版本看"是否公开代码"有没有变化。
+
+    v1 只写"代码将公开"、v7 给出了仓库 —— 这本身就是一条有意义的版本差异，
+    而且比正文改几个字更能说明这篇论文成熟了。
+    """
+    if old_id == new_id:
+        raise HTTPException(422, '请选择两个不同的版本。')
+    get_document(old_id)
+    get_document(new_id)
+    return reproducibility.compare_versions(old_id, new_id, probe_network=bool(network))
 
 
 @app.get('/api/documents/{old_id}/diff/{new_id}')

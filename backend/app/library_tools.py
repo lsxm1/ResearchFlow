@@ -10,6 +10,7 @@ from .config import UPLOADS
 from .db import connect
 from .documents import words
 from . import future_work as future_work_tool
+from . import graph_metrics
 
 REFERENCE_HEADING = re.compile(r'^\s*(?:\d+[.\s]+)?(?:references|bibliography|参考文献)\s*$', re.I | re.M)
 APPENDIX = re.compile(r'^\s*(?:appendix\b|[A-Z]\.\d+\s+)', re.I | re.M)
@@ -320,49 +321,97 @@ def reference_title_span(text, title):
 
 def citation_graph(doc_ids):
     records = [paper_and_pages(doc_id) for doc_id in dict.fromkeys(doc_ids)]
-    nodes = [{'id': paper['id'], 'title': paper['title'], 'filename': paper['filename']} for paper, _ in records]
+    # 节点 = 一篇论文，不是一次上传。同一 arXiv 编号的 v1/v7 必须合成一个节点：
+    # 不合并的话它们各分走一半 PageRank，"核心文献"排名就被版本切碎了 —— 这正是
+    # 官方在技术方案里点名的 v1 vs v7 语义去重，只不过发生在图上而不是正文上。
+    groups = {}
+    for paper, pages in records:
+        key = (paper['arxiv_id'] or '').strip().lower() or paper['id']
+        groups.setdefault(key, []).append((paper, pages))
+    keys = list(groups)
+
+    nodes = []
+    head_of = {}
+    for key in keys:
+        members = sorted(groups[key], key=lambda pair: -(pair[0]['version'] or 1))
+        head = members[0][0]
+        head_of[key] = head['id']
+        nodes.append({'id': head['id'], 'title': head['title'], 'filename': head['filename'],
+                      'arxiv_id': head['arxiv_id'],
+                      'versions': [{'id': paper['id'], 'version': paper['version'],
+                                    'title': paper['title']} for paper, _ in members]})
+
     edges = []
-    for source, pages in records:
-        refs = [(entry, normalize(entry['text'])) for entry in bibliography(pages)]
-        for target, _ in records:
-            if source['id'] == target['id'] or (source['arxiv_id'] and source['arxiv_id'] == target['arxiv_id']):
-                continue
-            title = normalize(target['title'])
-            title_usable = len(title.split()) >= 4 and not re.match(
-                r'published as a conference paper|journal of machine learning research \d', title
-            )
-            for entry, normalized in refs:
-                title_hit = title_usable and f' {title} ' in f' {normalized} '
-                id_hit = target['arxiv_id'] and re.search(r'(?<!\d)' + re.escape(target['arxiv_id']) + r'(?!\d)', entry['text'])
-                if not (id_hit or title_hit):
+    for key in keys:
+        for source, pages in groups[key]:
+            refs = [(entry, normalize(entry['text'])) for entry in bibliography(pages)]
+            for other in keys:
+                if other == key:
                     continue
-                span = id_hit.span() if id_hit else reference_title_span(entry['text'], title)
-                if span:
-                    start, end = span
-                    edges.append({'source': source['id'], 'target': target['id'], 'page': entry['page'],
-                                  'quote': entry['text'][max(0, start-130):end+130].strip()})
-                    break
+                target = groups[other][0][0]
+                title = normalize(target['title'])
+                title_usable = len(title.split()) >= 4 and not re.match(
+                    r'published as a conference paper|journal of machine learning research \d', title
+                )
+                for entry, normalized in refs:
+                    title_hit = title_usable and f' {title} ' in f' {normalized} '
+                    id_hit = target['arxiv_id'] and re.search(
+                        r'(?<!\d)' + re.escape(target['arxiv_id']) + r'(?!\d)', entry['text'])
+                    if not (id_hit or title_hit):
+                        continue
+                    span = id_hit.span() if id_hit else reference_title_span(entry['text'], title)
+                    if span:
+                        start, end = span
+                        edges.append({'source': head_of[key], 'target': head_of[other],
+                                      'page': entry['page'], 'from_document': source['id'],
+                                      'quote': entry['text'][max(0, start-130):end+130].strip()})
+                        break
+    # v1 与 v7 常常各自引用同一篇，会产出完全相同的边。留第一条作为证据，
+    # 但不能让同一条引用把 PageRank 的权重算两遍。
+    seen, unique = set(), []
+    for edge in edges:
+        pair = (edge['source'], edge['target'])
+        if pair not in seen:
+            seen.add(pair)
+            unique.append(edge)
+    edges = unique
+
+    metrics = {'core': [], 'diagnosis': {'note': '范围为空，没有可分析的引用关系。'}}
     if nodes:
-        neighbors = {node['id']: [] for node in nodes}
-        for edge in edges:
-            neighbors[edge['source']].append(edge['target'])
-        rank = {key: 1 / len(nodes) for key in neighbors}
-        for _ in range(25):
-            dangling = sum(rank[key] for key, values in neighbors.items() if not values)
-            new_rank = {key: (.15 + .85 * dangling) / len(nodes) for key in rank}
-            for key, targets in neighbors.items():
-                for target in targets:
-                    new_rank[target] += .85 * rank[key] / len(targets)
-            rank = new_rank
+        # 四个中心性一起算，再要求多指标互相印证才叫"基石" —— 单个 PageRank 分数
+        # 在 4–20 个节点的图上抖得厉害，也解释不了"凭什么"。
+        metrics = graph_metrics.analyse([node['id'] for node in nodes], edges)
+        stamps = {node['id']: (future_work_tool.timeline(node['arxiv_id']) or {}).get('label')
+                  for node in nodes}
         for node in nodes:
-            node['rank'] = round(rank[node['id']], 5)
-        nodes.sort(key=lambda node: -node['rank'])
+            node.update(metrics['nodes'][node['id']])
+            node['rank'] = node['pagerank']  # 兼容旧的排序字段名
+            cited = sorted(stamps[edge['source']] for edge in edges
+                           if edge['target'] == node['id'] and stamps.get(edge['source']))
+            # 被引的时间跨度：一篇 2017 年的论文今天还被 2023 年的论文引用，比
+            # "被同年三篇引用"更像基石。这个信号只用库内已有的 arXiv 编号，不外部查询。
+            node['cited_span'] = ({'from': cited[0], 'to': cited[-1],
+                                   'years': int(cited[-1][:4]) - int(cited[0][:4]), 'count': len(cited)}
+                                  if cited else None)
+        nodes.sort(key=lambda node: (-node['pagerank'], node['title']))
     titles = {node['id']: node['title'] for node in nodes}
     # Future Work：提炼 → 跨论文/跨版本去重 → 按 arXiv 时间线判"是否已被后续论文解决"。
     # 这里不能再用"页面上搜到 future work 就截 400 字"的做法 —— 那样同一件事在
     # v1 与 v7 里各出现一次，且无法回答"后来有没有人做掉它"。
+    #
+    # 注意 papers 传的是**每个版本**（records），不是合并后的节点：v1 说过、v7 删掉的
+    # 方向，本身就是版本差异的证据，只在最新版里找会把它抹掉。引用关系则按节点展开到
+    # 每个版本 —— "别人引用了这篇论文"跟引用的是哪一版无关。
     papers = [{'id': paper['id'], 'title': paper['title'], 'arxiv_id': paper['arxiv_id']}
               for paper, _ in records]
-    future_work = future_work_tool.build(papers, future_work_tool.citers_from_edges(edges, papers))
-    overview = [f"{titles[edge['source']]} 在参考文献中引用了 {titles[edge['target']]}。" for edge in edges[:12]]
-    return {'nodes': nodes, 'edges': edges, 'overview': overview, **future_work}
+    node_citers = future_work_tool.citers_from_edges(edges, nodes)
+    citers = {}
+    for node in nodes:
+        incoming = node_citers.get(node['id'], {})
+        for version in node['versions']:
+            citers[version['id']] = dict(incoming)
+    future_work = future_work_tool.build(papers, citers)
+    overview = [f"{titles[edge['source']]} 在参考文献中引用了 {titles[edge['target']]}。"
+                for edge in edges[:12]]
+    return {'nodes': nodes, 'edges': edges, 'overview': overview,
+            'core': metrics['core'], 'diagnosis': metrics['diagnosis'], **future_work}
