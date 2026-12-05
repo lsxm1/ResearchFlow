@@ -11,3 +11,7 @@ data/
 .cache/
 *.tsbuildinfo
 data_test/
+
+# 部署产物：由 scripts/prepare_deploy.py 生成，含 data/ 与可能的 .env。
+# 绝不能进版本库——里面的 .env 带着模型密钥，.gitignore 漏一条就等于把 key 推到公开仓库。
+deploy/

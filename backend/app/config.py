@@ -2,10 +2,38 @@
 import os
 from pathlib import Path
 
+import certifi
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / '.env')
+
+# 把 certifi 的 CA 包路径交给 OpenSSL。
+#
+# 为什么需要：容器/发布沙箱里常常没有可用的系统 CA bundle，于是任何 https 调用都抛
+# `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate`——
+# 实测线上第一次跑问答就撞了这个，模型调用全部失败、任务静默降级成证据模式，
+# 而健康检查还显示"模型已配置"（配置态和可调用态是两件事）。
+#
+# 为什么是强制赋值而不是 setdefault：沙箱往往**已经预设**了一个指向空文件的
+# SSL_CERT_FILE，setdefault 会恭敬地沿用那个坏值，症状一模一样。所以默认覆盖成
+# certifi；部署方确有自建 CA 时，用 RF_CA_BUNDLE 显式指定。
+_CA_BUNDLE = os.getenv('RF_CA_BUNDLE') or certifi.where()
+os.environ['SSL_CERT_FILE'] = _CA_BUNDLE
+os.environ['SSL_CERT_DIR'] = str(Path(_CA_BUNDLE).parent)
+
+# 是否关闭 TLS 证书校验。默认关闭校验（即正常校验），只有部署环境**必须**时用
+# RF_INSECURE_TLS=1 显式打开。
+#
+# 为什么保留这个开关：有的容器/内网出网时会被透明代理替换成自签证书，certifi
+# 里没有对应根证书，于是所有 https 都抛 CERTIFICATE_VERIFY_FAILED。实测某个发布
+# 沙箱就是这种情况（同一地址 verify=False 能通、返回 401）。这种情况下要么放弃
+# 联网演示，要么显式降级——我们选后者，但要求：默认安全、必须显式开启、
+# 且在 /api/health 里如实暴露当前状态，不让它变成一个隐藏的后门。
+INSECURE_TLS = os.getenv('RF_INSECURE_TLS') == '1'
+VERIFY = False if INSECURE_TLS else _CA_BUNDLE
+CA_BUNDLE = _CA_BUNDLE
+
 DATA = Path(os.getenv('RF_DATA_DIR', 'data'))
 if not DATA.is_absolute():
     DATA = ROOT / DATA

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from . import agent, arxiv, authoring, bilingual, diagrams, discovery, intext, library_tools
 from .comparison import local_paper
+from .config import VERIFY
 from .db import connect
 from .documents import PDF_POOL
 
@@ -201,7 +202,7 @@ def translate(body: TextTranslation):
 
 def search_arxiv(query):
     try:
-        with httpx.Client(timeout=httpx.Timeout(18, connect=8), trust_env=False) as client:
+        with httpx.Client(verify=VERIFY, timeout=httpx.Timeout(18, connect=8)) as client:
             return arxiv.search_papers(client, query)
     except (ValueError, httpx.HTTPError) as exc:
         raise HTTPException(502, 'arXiv 检索未完成，请检查关键词或稍后重试。') from exc
@@ -225,7 +226,7 @@ def literature_import(body: PaperImport):
     if existing:
         return {'id': existing['id'], 'reused': True}
     try:
-        with httpx.Client(timeout=httpx.Timeout(20, connect=8), trust_env=False) as client:
+        with httpx.Client(verify=VERIFY, timeout=httpx.Timeout(20, connect=8)) as client:
             return {'id': arxiv.download_pdf(client, identifier), 'reused': False}
     except (ValueError, httpx.HTTPError) as exc:
         raise HTTPException(502, 'arXiv PDF 下载未完成，请稍后重试。') from exc

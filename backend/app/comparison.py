@@ -21,7 +21,7 @@ from .comparison_facts import (
     requested_parameter_variants,
     variant_matches,
 )
-from .config import model_config
+from .config import VERIFY, model_config
 from .db import connect
 from .documents import words
 from .parameter_tables import find_parameter_cell, owned_model_family
@@ -382,7 +382,7 @@ def add_target(task_id, base, target):
     target_paper = local_paper(target)
     event(task_id, 'check_library', '复用已入库论文。' if target_paper else '目标论文尚未入库，将查找 arXiv。')
     if target_paper is None:
-        with httpx.Client(timeout=httpx.Timeout(20, connect=8), trust_env=False) as client:
+        with httpx.Client(verify=VERIFY, timeout=httpx.Timeout(20, connect=8)) as client:
             identifier = arxiv.paper_id(target)
             title = None
             if identifier is None:

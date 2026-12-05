@@ -6,6 +6,7 @@ import time
 import httpx
 
 from .arxiv import search_papers
+from .config import VERIFY
 from .db import connect
 from .documents import words
 
@@ -41,7 +42,7 @@ def refresh_topic(topic_id, force=False):
             return
         con.execute('UPDATE tracked_topics SET next_at=? WHERE id=?', (now + row['interval_minutes'] * 60, topic_id))
     try:
-        with httpx.Client(timeout=httpx.Timeout(18, connect=8), trust_env=False) as client:
+        with httpx.Client(verify=VERIFY, timeout=httpx.Timeout(18, connect=8)) as client:
             papers = search_papers(client, row['query'])
     except Exception:
         with connect() as con:

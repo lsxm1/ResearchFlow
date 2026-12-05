@@ -15,7 +15,7 @@ from time import monotonic
 import httpx
 
 from . import guardrails, router, stream
-from .config import model_config
+from .config import VERIFY, model_config
 from .db import connect, write_guard
 from .qa_facts import adam_beta_evidence, requested_adam_betas
 from .retrieval import retrieve
@@ -120,7 +120,7 @@ def chat_completion(system: str, content: str, *, structured: bool, max_tokens=N
     remaining = deadline - monotonic() if deadline is not None else 90
     if remaining <= 0:
         raise httpx.TimeoutException('Q&A model budget elapsed')
-    with httpx.Client(timeout=httpx.Timeout(remaining, connect=min(10, remaining)), trust_env=False) as client:
+    with httpx.Client(verify=VERIFY, timeout=httpx.Timeout(remaining, connect=min(10, remaining))) as client:
         if on_delta is not None:
             try:
                 return _streamed(client, cfg, headers, request, on_delta)
@@ -172,7 +172,7 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
 
     def arxiv_lookup(query: str):
         """把 arXiv 检索包成工具需要的签名。失败由工具层降级，不在循环里抛。"""
-        with httpx.Client(timeout=15, trust_env=False) as client:
+        with httpx.Client(verify=VERIFY, timeout=15) as client:
             hits = arxiv.search_papers(client, query) or []
         return [{'id': h.get('id', ''), 'title': h.get('title', ''),
                  'summary': (h.get('abstract') or '')[:400]} for h in hits[:3]]
@@ -189,7 +189,7 @@ def run_agent_loop(task_id: str, question: str, ids: list[str]):
                 (identifier,)).fetchone()
         if existing is not None:
             return existing['id'], (existing['title'] or identifier), True
-        with httpx.Client(timeout=60, trust_env=False, follow_redirects=True) as client:
+        with httpx.Client(verify=VERIFY, timeout=60, follow_redirects=True) as client:
             doc_id = arxiv.download_pdf(client, identifier)
         from .comparison import wait_for_document
         row = wait_for_document(doc_id)

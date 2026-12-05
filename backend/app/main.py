@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import agent, discovery, documents, prompts, reproducibility, stream, tools, version_diff, workspace
 from .compare_plan import MAX_PAPERS
-from .config import MAX_UPLOAD, ROOT, UPLOADS, model_config
+from .config import INSECURE_TLS, MAX_UPLOAD, ROOT, UPLOADS, model_config
 from .db import connect, document, init_db, task
 
 logging.basicConfig(level=logging.INFO)
@@ -73,7 +73,51 @@ def health():
             'model_name': cfg['model'] if configured else None,
             'ocr_available': documents.ocr_available(),
             # 光给一个 bool 不够用：缺语言包时界面至少要能说清"缺哪个文件、放哪儿"。
-            'ocr': documents.ocr_status()}
+            'ocr': documents.ocr_status(),
+            # 如实暴露：演示实例若关了校验，界面上要能看到，不做隐藏开关。
+            'tls_verify': not INSECURE_TLS}
+
+
+@app.get('/api/diagnostics')
+def diagnostics():
+    """外网连通性自检。只在 RF_DIAGNOSTICS=1 时开放。
+
+    存在的理由：容器里的"模型已配置"和"模型能调通"是两件事。
+    实测线上健康检查报 configured，实际每次调用都抛
+    `CERTIFICATE_VERIFY_FAILED`，任务静默降级成证据模式，界面上只看到答案为空。
+    没有这个端点，只能靠猜是 DNS、代理还是证书。
+    """
+    if os.getenv('RF_DIAGNOSTICS') != '1':
+        raise HTTPException(404, '未开启诊断端点')
+    import ssl
+
+    import httpx
+
+    from .config import CA_BUNDLE
+
+    cfg = model_config()
+    info = {
+        'certifi': CA_BUNDLE,
+        'certifi_exists': os.path.isfile(CA_BUNDLE),
+        'certifi_bytes': os.path.getsize(CA_BUNDLE) if os.path.isfile(CA_BUNDLE) else 0,
+        'ssl_cert_file': os.getenv('SSL_CERT_FILE'),
+        'openssl_defaults': {'cafile': ssl.get_default_verify_paths().cafile,
+                             'capath': ssl.get_default_verify_paths().capath},
+        'env_proxy': {key: bool(os.getenv(key)) for key in
+                      ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy')},
+        'model_base': cfg.get('base_url') or None,
+    }
+    target = (cfg.get('base_url') or '').rstrip('/')
+    if target:
+        # 用 GET 打根路径：401/404 都说明 TLS 握手成功，只有连不上或证书失败才算断。
+        for label, verify in (('tls', CA_BUNDLE), ('tls_insecure', False)):
+            try:
+                with httpx.Client(timeout=15, verify=verify, trust_env=False) as client:
+                    response = client.get(target)
+                info[f'probe_{label}'] = f'ok HTTP {response.status_code}'
+            except Exception as exc:  # noqa: BLE001 - 诊断端点就是要如实报错类型
+                info[f'probe_{label}'] = f'{type(exc).__name__}: {str(exc)[:180]}'
+    return info
 
 
 @app.get('/api/documents')
@@ -446,6 +490,12 @@ def task_report(task_id: str, request: Request):
     return PlainTextResponse(markdown, headers={'Content-Disposition': 'attachment; filename="researchflow-report.md"'})
 
 
-frontend = ROOT / 'frontend' / 'dist'
-if (frontend / 'index.html').is_file():
+frontend = None
+for candidate in (ROOT / 'frontend' / 'dist', ROOT / 'static', ROOT / 'frontend' / 'web'):
+    # 为什么不止一个路径：发布沙箱会把 `dist` 当成构建产物剔除，上传后目录不存在，
+    # 于是 API 通、首页 404（实测就这么撞过一次）。部署包里改用 `static/`。
+    if (candidate / 'index.html').is_file():
+        frontend = candidate
+        break
+if frontend is not None:
     app.mount('/', StaticFiles(directory=frontend, html=True), name='workbench')

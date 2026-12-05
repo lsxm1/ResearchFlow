@@ -5,4 +5,6 @@ PyMuPDF>=1.26,<2
 # 混合检索的截断 SVD（LSA）用它算，vectors.py 直接 import；漏了这条新容器起不来。
 numpy>=1.26,<3
 httpx>=0.28,<1
+# config.py 直接 import 它来指定 CA 包：容器里没有系统证书时 https 会全挂。
+certifi>=2024.2,<2027
 python-dotenv>=1,<2

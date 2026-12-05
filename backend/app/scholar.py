@@ -16,6 +16,8 @@ import re
 
 import httpx
 
+from .config import VERIFY
+
 OPENALEX = 'https://api.openalex.org/works'
 SEMANTIC = 'https://api.semanticscholar.org/graph/v1/paper/search'
 CROSSREF = 'https://api.crossref.org/works'
@@ -176,7 +178,7 @@ def lookup(title: str | None = None, doi: str | None = None,
     headers = {'User-Agent': UA}
     attempts = []
     try:
-        with httpx.Client(timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
+        with httpx.Client(verify=VERIFY, timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
             params = {'per-page': 5}
             if doi:
                 params['filter'] = f'doi:{_bare_doi(doi)}'
@@ -200,7 +202,7 @@ def lookup(title: str | None = None, doi: str | None = None,
         attempts.append(f'openalex: {type(exc).__name__}')
 
     try:
-        with httpx.Client(timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
+        with httpx.Client(verify=VERIFY, timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
             response = client.get(SEMANTIC, params={
                 'query': title or _bare_arxiv(arxiv_id) or _bare_doi(doi) or '',
                 'limit': 5,
@@ -224,7 +226,7 @@ def lookup(title: str | None = None, doi: str | None = None,
         return {'metadata': None, 'degraded': '；'.join(attempts) or '未查到元数据'}
 
     try:
-        with httpx.Client(timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
+        with httpx.Client(verify=VERIFY, timeout=TIMEOUT, headers=headers, follow_redirects=True) as client:
             query = doi or title or arxiv_id
             response = client.get(CROSSREF, params={'query.bibliographic': query, 'rows': 5})
             response.raise_for_status()
