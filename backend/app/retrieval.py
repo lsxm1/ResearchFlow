@@ -84,8 +84,21 @@ def cached_paper_chunks(cache, doc_id):
     return cache[doc_id]
 
 
+# 问"多少 / 几个 / 分数"这类问题时，答案更可能写在表格里。
+# 这不是猜测：实测 Transformer 的参数量只出现在 Table 3，正文段落里没有。
+NUMERIC_QUESTION = re.compile(
+    r'how\s+(?:many|much|large)|what\s+is\s+the\s+(?:number|size|value)|'
+    r'参数量?|多少|几个|步数|层数|分数|指标', re.I)
+
+
 def retrieve(question: str, document_ids: list[str], limit: int = 6, *, max_page: int | None = None,
              section_boosts: dict | None = None, prefer_kinds: list[str] | None = None):
+    # 之前 `prefer_kinds` 这个参数从来没有调用方传值，表格加权形同虚设：
+    # 实测问"base 模型参数量"时，含 `params=65` 的表格块排在第 10–12 位，
+    # 模型多半引用不到它，于是答对了也会被裁判拦下（数值不在所引原文里）。
+    # 数字型问题默认给表格加权；调用方显式指定时以调用方为准。
+    if prefer_kinds is None and NUMERIC_QUESTION.search(question):
+        prefer_kinds = ['table']
     expanded = question + ' ' + ' '.join(v for k, v in ALIASES.items() if k in question)
     query = set(terms(expanded)) - STOP
     if not query or not document_ids:
