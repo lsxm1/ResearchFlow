@@ -3,7 +3,9 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -28,6 +30,16 @@ from .training_experiments import experiment_excerpts, requested_training_varian
 
 log = logging.getLogger(__name__)
 
+# 并行取证的并发度，**默认 1（串行）**。
+#
+# 实测（3 篇 × 3 字段，本地库）：串行 0.17s / 并行 0.14s —— 差别在噪声范围内。
+# 原因很直接：这一层取证基本是本地 SQLite 查询，没有网络或模型调用的等待可以重叠。
+# 而并行带来的代价是实在的：多个线程同时读库、主线程 flush 事件时写库，
+# 会让回归里偶发出现 `attempt to write a readonly database`（实测 3 轮 1 次）。
+# 拿稳定性换 30 毫秒不划算，所以默认串行；取证开始调模型时可以设
+# RF_CELL_WORKERS=3 打开，代码与测试都在，只是不默认启用。
+CELL_WORKERS = max(1, min(3, int(os.getenv('RF_CELL_WORKERS', '1') or 1)))
+_EVENT_QUEUE = threading.local()
 TRAINING_HARDWARE = re.compile(
     r'(?:^|(?<=\.)\d{0,3}\s+)(?P<statement>(?:We\s+(?:pre[- ]?)?trained\b|(?:Pre[- ]?)?Training\s+of\b)'
     r'[^.!?]{0,125}?\b(?:on|with)\s+(?:one\s+machine\s+with\s+)?'
@@ -76,6 +88,16 @@ def wait_for_document(doc_id: str):
 
 
 def event(task_id, tool, message):
+    """写一条任务事件。
+
+    并行取证时不能直接写库：`agent.update` 是"读 JSON → append → 写回"，
+    多个线程同时做会互相覆盖，事件丢失而且不报错。所以每个 worker 线程把自己的
+    事件攒进线程本地队列，由主线程按论文顺序统一落库——顺序也因此稳定。
+    """
+    queue = getattr(_EVENT_QUEUE, 'queue', None)
+    if queue is not None:
+        queue.append((tool, message))
+        return
     agent.update(task_id, event={'step': tool, 'tool': tool, 'message': message})
 
 
@@ -218,64 +240,94 @@ def find_facets(task_id, paper, key, model_query, evidence, parameter_variants=(
     return excerpts
 
 
+def _build_cell(task_id, key, field, paper, queries, parameter_variants, training_scopes):
+    """单格取证：一篇论文 × 一个字段。
+
+    自己持有 evidence 字典与事件队列，不读写任何共享状态 —— 这是它能被并行调度的前提。
+    原来的写法直接往共享 evidence 里塞、往库里写事件，并行时会串证据、丢事件。
+    """
+    evidence = {}
+    events = []
+    _EVENT_QUEUE.queue = events
+    try:
+        scoped = training_scopes is not None and key in ('hardware', 'schedule')
+        query = queries.get(key, field.query)
+        retry = field.query if query != field.query else field.retry
+        cell = {'document_id': paper['id'], 'status': 'missing', 'searched_queries': [query]}
+        if scoped or key in FACETS:
+            if scoped:
+                # 文件名用默认参数绑死。现在 on_lookup 是同步调用的，闭包读 paper
+                # 不会出错；但只要以后有人把它改成延迟/异步回调，循环变量就会被
+                # 覆盖成最后一篇，事件里显示的文件名跟着错，而且很难查。
+                def on_lookup(tool, detail, name=paper['filename']):
+                    event(task_id, tool, f'{name} {detail}')
+                excerpts = experiment_excerpts(paper, training_scopes[paper['id']], key, evidence, on_lookup,
+                                               queries.get(key, ''))
+            else:
+                excerpts = find_facets(task_id, paper, key, queries.get(key, ''), evidence, parameter_variants)
+            cell = {'document_id': paper['id'], 'status': 'missing', 'excerpts': excerpts}
+            verified = [item for item in excerpts if item['status'] == 'verified_excerpt']
+            if any(item['status'] == 'conflict' for item in excerpts):
+                cell['status'] = 'conflict'
+                return cell, evidence, events
+            if verified:
+                cell['status'] = 'verified_excerpt' if len(verified) == len(excerpts) else 'partial'
+                return cell, evidence, events
+            if scoped or (key == 'parameters' and parameter_variants):
+                return cell, evidence, events
+            # Keep the prior broad excerpt available as a lead, even when it
+            # doesn't establish a specific fact used by the comparison.
+            candidate = match_evidence(query, paper['id'], key)
+            if candidate:
+                source, quote, _ = candidate
+                evidence[source['id']] = source
+                cell.update(status='candidate', source_id=source['id'], quote=quote)
+            return cell, evidence, events
+        matched = match_evidence(query, paper['id'], key)
+        if matched is None or (key == 'hardware' and matched[2] == 'candidate'):
+            reason = '首轮只找到硬件提及，补查训练设备数量。' if matched else '首轮未命中，换关键词补查。'
+            event(task_id, 'retry_evidence', f'{paper["filename"]} 的「{field.label}」{reason}')
+            cell['searched_queries'].append(retry)
+            alternative = match_evidence(retry, paper['id'], key)
+            if matched is None or (alternative and alternative[2] == 'verified_excerpt'):
+                matched = alternative
+        if matched:
+            source, quote, status = matched
+            cell.update(status=status, source_id=source['id'], quote=quote)
+            evidence[source['id']] = source
+        return cell, evidence, events
+    finally:
+        _EVENT_QUEUE.queue = None
+
+
 def find_cells(task_id, papers, fields, queries, parameter_variants=(), training_scopes=None):
+    """逐字段 × 逐论文取证。
+
+    同一字段下，各篇论文的取证互不依赖，所以按篇并行；字段之间仍串行，
+    因为行序就是表格行序，跳着填会让"缺哪一格"变得难解释。
+    `pool.map` 保证返回顺序与提交顺序一致，trace 里的事件顺序因此稳定。
+    """
     rows = []
     evidence = {}
     for key in fields:
         field = FIELDS[key]
+        jobs = [(key, paper) for paper in papers]
+        if CELL_WORKERS > 1 and len(jobs) > 1:
+            with ThreadPoolExecutor(max_workers=CELL_WORKERS, thread_name_prefix='cell') as pool:
+                results = list(pool.map(
+                    lambda job, field=field: _build_cell(task_id, job[0], field, job[1], queries,
+                                                         parameter_variants, training_scopes), jobs))
+        else:
+            results = [_build_cell(task_id, key, field, paper, queries, parameter_variants, training_scopes)
+                       for key, paper in jobs]
         cells = []
-        for paper in papers:
-            scoped = training_scopes is not None and key in ('hardware', 'schedule')
-            query = queries.get(key, field.query)
-            retry = field.query if query != field.query else field.retry
-            cell = {'document_id': paper['id'], 'status': 'missing', 'searched_queries': [query]}
-            if scoped or key in FACETS:
-                if scoped:
-                    # 文件名用默认参数绑死。现在 on_lookup 是同步调用的，闭包读 paper
-                    # 不会出错；但只要以后有人把它改成延迟/异步回调，循环变量就会被
-                    # 覆盖成最后一篇，事件里显示的文件名跟着错，而且很难查。
-                    def on_lookup(tool, detail, name=paper['filename']):
-                        event(task_id, tool, f'{name} {detail}')
-                    excerpts = experiment_excerpts(paper, training_scopes[paper['id']], key, evidence, on_lookup,
-                                                   queries.get(key, ''))
-                else:
-                    excerpts = find_facets(task_id, paper, key, queries.get(key, ''), evidence, parameter_variants)
-                cell = {'document_id': paper['id'], 'status': 'missing', 'excerpts': excerpts}
-                verified = [item for item in excerpts if item['status'] == 'verified_excerpt']
-                if any(item['status'] == 'conflict' for item in excerpts):
-                    cell['status'] = 'conflict'
-                    cells.append(cell)
-                    continue
-                if verified:
-                    cell['status'] = 'verified_excerpt' if len(verified) == len(excerpts) else 'partial'
-                    cells.append(cell)
-                    continue
-                if scoped or (key == 'parameters' and parameter_variants):
-                    cells.append(cell)
-                    continue
-                # Keep the prior broad excerpt available as a lead, even when it
-                # doesn't establish a specific fact used by the comparison.
-                candidate = match_evidence(query, paper['id'], key)
-                if candidate:
-                    source, quote, _ = candidate
-                    evidence[source['id']] = source
-                    cell.update(status='candidate', source_id=source['id'], quote=quote)
-                cells.append(cell)
-                continue
-            matched = match_evidence(query, paper['id'], key)
-            if matched is None or (key == 'hardware' and matched[2] == 'candidate'):
-                reason = '首轮只找到硬件提及，补查训练设备数量。' if matched else '首轮未命中，换关键词补查。'
-                event(task_id, 'retry_evidence', f'{paper["filename"]} 的「{field.label}」{reason}')
-                cell['searched_queries'].append(retry)
-                alternative = match_evidence(retry, paper['id'], key)
-                if matched is None or (alternative and alternative[2] == 'verified_excerpt'):
-                    matched = alternative
-            if matched:
-                source, quote, status = matched
-                cell.update(status=status, source_id=source['id'], quote=quote)
-                evidence[source['id']] = source
+        for cell, local_evidence, events in results:
             cells.append(cell)
-        event(task_id, 'search_evidence', f'{field.label}：{sum(c["status"] != "missing" for c in cells)}/{len(cells)} 篇返回相关原文。')
+            evidence.update(local_evidence)
+            for tool, message in events:
+                event(task_id, tool, message)
+        event(task_id, 'search_evidence',
+              f'{field.label}：{sum(c["status"] != "missing" for c in cells)}/{len(cells)} 篇返回相关原文。')
         rows.append({'key': key, 'label': field.label, 'cells': cells})
     return rows, list(evidence.values())
 

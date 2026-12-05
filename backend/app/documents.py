@@ -26,7 +26,7 @@ def register_pdf(path: Path, filename: str, checksum: str, *, title=None, arxiv_
         if b'%PDF-' not in handle.read(1024):
             raise ValueError('文件内容不是有效 PDF。')
     name = Path(filename.replace('\\', '/')).name[:200] or 'paper.pdf'
-    with connect() as con:
+    with write_guard(), connect() as con:
         con.execute('''INSERT INTO documents(id,filename,sha256,title,arxiv_id,version) VALUES (?,?,?,?,?,?)
                        ON CONFLICT(sha256) DO UPDATE SET title=COALESCE(?,documents.title),
                          arxiv_id=COALESCE(excluded.arxiv_id,documents.arxiv_id),
@@ -152,7 +152,7 @@ def refresh_arxiv_titles():
             with pymupdf.open(UPLOADS / f"{row['id']}.pdf") as pdf:
                 title = '' if (pdf.metadata or {}).get('title', '').strip() else arxiv_page_title(pdf[0])
             if title and title != row['title']:
-                with connect() as con:
+                with write_guard(), connect() as con:
                     con.execute('UPDATE documents SET title=? WHERE id=? AND title=?',
                                 (title, row['id'], row['title']))
         except (RuntimeError, ValueError, OSError):
@@ -194,7 +194,7 @@ def parse_document(doc_id: str):
             count = len(pdf)
             if not 0 < count <= 2000:
                 raise ValueError('当前版本支持1—2000页PDF。')
-            with connect() as con:
+            with write_guard(), connect() as con:
                 con.execute('UPDATE documents SET page_count=? WHERE id=?', (count, doc_id))
             for index in range(count):
                 page = pdf[index]
@@ -246,7 +246,7 @@ def parse_document(doc_id: str):
             # 有扫描页就算 partial：OCR 出来的文本质量与原生文本层不同，
             # 界面上要能说"这几页是识别来的"，这对引用锚点的可信度是实质信息。
             status = 'needs_ocr' if text_pages == 0 else ('partial' if scan_pages else 'ready')
-            with connect() as con:
+            with write_guard(), connect() as con:
                 con.execute('UPDATE documents SET status=?, signature=? WHERE id=?',
                             (status, json.dumps(sorted(signature)), doc_id))
         build_structure(doc_id)
@@ -270,7 +270,7 @@ def parse_document(doc_id: str):
         # 写错误状态本身也可能失败（原因正是 readonly），那样异常会逃出线程池，
         # 文档永远卡在 parsing。所以这一步单独兜底：写不进去只能记日志。
         try:
-            with connect() as con:
+            with write_guard(), connect() as con:
                 con.execute("UPDATE documents SET status='failed', error=? WHERE id=?", (message, doc_id))
         except sqlite3.Error:
             log.exception('Cannot even record failure state for %s', doc_id)
@@ -292,7 +292,7 @@ def build_structure(doc_id: str):
         if not blocks:
             return 0
         # 每个块切成 ≤1100 字符的检索段，段 id 用 block_id#k 回溯到结构块
-        with connect() as con:
+        with write_guard(), connect() as con:
             con.execute('DELETE FROM blocks WHERE document_id=?', (doc_id,))
             con.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
             for block in blocks:

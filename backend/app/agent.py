@@ -16,7 +16,7 @@ import httpx
 
 from . import guardrails, router, stream
 from .config import model_config
-from .db import connect
+from .db import connect, write_guard
 from .qa_facts import adam_beta_evidence, requested_adam_betas
 from .retrieval import retrieve
 
@@ -53,7 +53,10 @@ def update(task_id, *, status=None, event=None, result=None):
         # 同一条事件走两条路：写库（任务结束后可回看）+ 进内存流（执行中可实时看到）。
         # 只写库的话前端只能轮询，做不出"边跑边显示"的效果。
         stream.publish(task_id, event)
-    with connect() as con:
+    # 这里必须加写锁：它是任务线程与请求线程共同的写点，而且要读-改-写 events JSON。
+    # 不加锁时回归里每几十次就有一篇文献被判解析失败——写者撞车抛 readonly，
+    # parse_document 的 except 把它记成 failed，看起来像 PDF 坏了。
+    with write_guard(), connect() as con:
         row = con.execute('SELECT events FROM tasks WHERE id=?', (task_id,)).fetchone()
         if not row:
             return
