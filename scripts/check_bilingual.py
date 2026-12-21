@@ -7,6 +7,7 @@
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ import websocket
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9334
-URL = 'http://127.0.0.1:8016/'
+BASE = os.getenv('RF_BASE', 'http://127.0.0.1:8016').rstrip('/')
+URL = BASE + '/'
 DOC_TITLE = 'Attention'
 
 

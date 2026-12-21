@@ -8,6 +8,7 @@
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,9 @@ import websocket
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9335
-URL = 'http://127.0.0.1:8016/'
-OLD, NEW = '932d5277d7754835be457434e294b7f9', 'testtrans'
+BASE = os.getenv('RF_BASE', 'http://127.0.0.1:8016').rstrip('/')
+URL = BASE + '/'
+OLD, NEW = '407f47ad340d4cfa9f06beae47baf8a9', 'testtrans'
 
 
 def wait_port(timeout=25):
@@ -57,7 +59,7 @@ class Tab:
 
 
 def api(path):
-    with urllib.request.urlopen(f'http://127.0.0.1:8016/api{path}', timeout=120) as response:
+    with urllib.request.urlopen(f'{BASE}/api{path}', timeout=120) as response:
         return json.load(response)
 
 

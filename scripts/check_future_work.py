@@ -10,6 +10,7 @@
   ./.venv/Scripts/python.exe scripts/check_future_work.py
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -20,8 +21,8 @@ import websocket
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9336
-URL = 'http://127.0.0.1:8016/'
-BASE = 'http://127.0.0.1:8016'
+BASE = os.getenv('RF_BASE', 'http://127.0.0.1:8016').rstrip('/')
+URL = BASE + '/'
 # 收进 Longformer（arXiv:2004.05150，2020-04）是有意的：它是 Transformer 那两条未来工作
 # 的真实后继，也是这三个状态能否被区分开的关键——
 #   · "把自注意力限制在局部窗口"：Longformer 真的做了，但它写的是 fixed-size window
@@ -32,6 +33,13 @@ BASE = 'http://127.0.0.1:8016'
 # 三种状态各出一条，才算把"时间线消歧"这件事做成了可证伪的。
 SCOPE = ['932d5277d7754835be457434e294b7f9', 'testtrans', 'b70265c8c7f447f4b13c3c8e41108dd4',
          '6412e7e7b05b448cb2611392ccd3e82e']
+
+
+def page_scope():
+    """页面未勾选文献时默认对全库建图；脚本若写死这 4 篇，对账必然对不上界面。"""
+    with urllib.request.urlopen(f'{BASE}/api/documents', timeout=30) as response:
+        docs = json.load(response)
+    return [d['id'] for d in docs if d.get('status') == 'ready' and not d.get('archived')]
 SHOT = Path(__file__).resolve().parents[1] / 'docs' / '未来工作判定.png'
 
 
@@ -102,7 +110,7 @@ def audit(report):
 
 
 def main():
-    report = post('/graph', {'document_ids': SCOPE})
+    report = post('/graph', {'document_ids': page_scope()})
     print('接口返回:', json.dumps(report['summary'], ensure_ascii=False))
     print('判定方法:', report['method'])
     for idea in report['ideas']:

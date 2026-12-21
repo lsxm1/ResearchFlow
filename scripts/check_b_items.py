@@ -14,6 +14,7 @@
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -24,11 +25,18 @@ import websocket
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9337
-BASE = 'http://127.0.0.1:8016'
+BASE = os.getenv('RF_BASE', 'http://127.0.0.1:8016').rstrip('/')
 URL = BASE + '/'
 DOCS = Path(__file__).resolve().parents[1] / 'docs'
 SCOPE = ['932d5277d7754835be457434e294b7f9', 'testtrans', 'b70265c8c7f447f4b13c3c8e41108dd4',
          '6412e7e7b05b448cb2611392ccd3e82e']
+
+
+def page_scope():
+    """页面未勾选文献时默认对全库建图；脚本若写死这 4 篇，断言必然对不上界面。"""
+    with urllib.request.urlopen(f'{BASE}/api/documents', timeout=30) as response:
+        docs = json.load(response)
+    return [d['id'] for d in docs if d.get('status') == 'ready' and not d.get('archived')]
 ATTENTION = '932d5277d7754835be457434e294b7f9'
 V1, V7 = '932d5277d7754835be457434e294b7f9', 'testtrans'
 
@@ -94,7 +102,7 @@ def nav(tab, name):
 def check_graph(tab):
     """B1：图论算法筛选核心文献。"""
     print('\n=== B1 核心文献筛选 ===')
-    body = json.dumps({'document_ids': SCOPE}).encode()
+    body = json.dumps({'document_ids': page_scope()}).encode()
     request = urllib.request.Request(f'{BASE}/api/graph', data=body,
                                     headers={'Content-Type': 'application/json'}, method='POST')
     with urllib.request.urlopen(request, timeout=300) as response:
@@ -111,7 +119,7 @@ def check_graph(tab):
       return JSON.stringify({
         rows: rows.length,
         roles: rows.map(r => r.children[2]?.innerText ?? ''),
-        names: rows.map(r => (r.children[1]?.innerText ?? '').split('合并')[0].trim()),
+        names: rows.map(r => (r.children[1]?.innerText ?? '').trim()),
         numbers: rows.map(r => [r.children[3]?.innerText, r.children[4]?.innerText, r.children[5]?.innerText]),
         betweenness: rows.map(r => r.children[6]?.innerText ?? ''),
         coreRows: rows.filter(r => r.classList.contains('core-row')).length,
@@ -129,8 +137,10 @@ def check_graph(tab):
         '行数与节点数一致': shown['rows'] == len(report['nodes']),
         '基石行与 core 一致': shown['coreRows'] == len(report['core']),
         '基石有虚线外圈': shown['dotted'] == len(report['core']),
-        '小图明说不算介数': '介数' in shown['note'] and shown['betweenness'].count('—') > 0,
-        'v1/v7 合并成一个节点': any('合并' in name for name in shown['names']) or shown['rows'] < 4,
+        # 后端 MIN_FOR_PATH=5：少于 5 篇不算介数、note 里要明说；到 5 篇以上就该有数。
+        '介数口径与规模一致': (('介数' in shown['note'] and shown['betweenness'].count('—') == shown['rows'])
+                       if shown['rows'] < 5 else shown['betweenness'].count('—') == 0),
+        'v1/v7 合并成一个节点': any('合并' in name for name in shown['names']),
     }
     # 截图要落在表格上：只拍上半页的话，图上只有节点和几条线，看不出"筛选"这件事。
     tab.eval("document.querySelector('.metric-table')?.scrollIntoView({block:'center'}); 'ok'")

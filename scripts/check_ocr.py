@@ -14,6 +14,7 @@
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ import websocket
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9337
-BASE = 'http://127.0.0.1:8016'
+BASE = os.getenv('RF_BASE', 'http://127.0.0.1:8016').rstrip('/')
 DOCS = Path(__file__).resolve().parents[1] / 'docs'
 
 
