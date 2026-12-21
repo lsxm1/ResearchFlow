@@ -1081,6 +1081,14 @@ progress { height: 3px; border-radius: 999px; accent-color: var(--accent); margi
   padding: 8px 10px;
   border-radius: var(--r-sm);
 }
+/* 图块此前被当成 <pre> 文本块渲染，而图块没有文字 → 在结构阅读里是个空框。
+   后端同页配对后 figure 带 caption、caption 带 figure_id：图注挂图下可点回注，
+   图注块带「看图 ↑」可跳回图块。虚线框表示"这是定位区域，图在原页右侧"。 */
+.struct-block.kind-figure { border-style: dashed; margin: 6px 0 10px; }
+.struct-block.kind-figure .figure-frame { font-size: 10.5px; letter-spacing: .06em; color: var(--muted); margin-bottom: 4px; }
+.struct-block.kind-figure figcaption { font-size: 12px; line-height: 1.7; margin: 0; }
+.struct-block.kind-figure .figure-caption-link { display: inline; text-align: left; white-space: normal; font-size: 12px; line-height: 1.7; }
+.caption-linked .cite-jump { margin-left: 6px; }
 .cite-jump {
   background: var(--accent-wash);
   color: var(--accent);

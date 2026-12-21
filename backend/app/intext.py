@@ -142,13 +142,94 @@ def _note(unresolved, orphan, by_number, markers):
     return ' '.join(parts)
 
 
+# 图注的统一形态：Figure 1 / Fig. 1 / Fig 1 开头。structure.py 的 CAPTION 也认
+# "Table N"，但表注不是图的注，配图时要把 Table 排除掉——否则"Table 3: 超参数"
+# 会被挂到最近的一张架构图上，属于错配。
+FIGURE_CAPTION = re.compile(r'^\s*(?:figure|fig\.?)\s*\d+', re.I)
+FIGURE_CAPTION_GAP = 220.0
+
+
+def _vertical_gap(fig_box, cap_box):
+    """图注与图的垂直间隙；水平不交叠或太远返回 None。
+
+    图注通常在图的紧下方（少数期刊放在上方）。超过 220pt 就不是这张图的注了——
+    宁可说"没配上"，也不能指到隔壁栏的另一张图上：错配比不配更糟。
+    """
+    if not (isinstance(fig_box, (list, tuple)) and isinstance(cap_box, (list, tuple))):
+        return None
+    if len(fig_box) != 4 or len(cap_box) != 4:
+        return None
+    fx0, fy0, fx1, fy1 = fig_box
+    cx0, cy0, cx1, cy1 = cap_box
+    if min(fx1, cx1) - max(fx0, cx0) <= 1:
+        return None
+    if cy0 >= fy1:
+        gap = cy0 - fy1
+    elif cy1 <= fy0:
+        gap = fy0 - cy1
+    else:
+        gap = 0.0
+    return gap if gap <= FIGURE_CAPTION_GAP else None
+
+
+def pair_figures_captions(blocks):
+    """同页内把 figure 块与它的图注块双向挂上 id，原地修改并返回 blocks。
+
+    为什么要配：figure 块只有版面框、没有文字；图注是单独一段文本块。
+    两者互不知道对方时，结构阅读里图是空框、图注点了不动。
+    判据只用版面事实（不用模型）：
+      · 同页；图注必须以 Figure/Fig 开头（Table N 是表注）；
+      · 图注在图下方或上方，取垂直间隙最小的一条，间隙 ≤220pt，且水平方向有交叠；
+      · 一张图只配一条注，一条注只归最近的那张图（贪心按间隙排序）。
+    """
+    by_page = {}
+    for block in blocks:
+        by_page.setdefault(block.get('page'), []).append(block)
+    for page_blocks in by_page.values():
+        figures = [b for b in page_blocks
+                   if b.get('kind') == 'figure' and isinstance(b.get('bbox'), (list, tuple))]
+        captions = [b for b in page_blocks
+                    if b.get('kind') == 'caption' and FIGURE_CAPTION.match(b.get('text') or '')
+                    and isinstance(b.get('bbox'), (list, tuple))]
+        if not figures or not captions:
+            continue
+        pairs = []
+        for fi, fig in enumerate(figures):
+            for ci, cap in enumerate(captions):
+                gap = _vertical_gap(fig['bbox'], cap['bbox'])
+                if gap is not None:
+                    pairs.append((gap, fi, ci))
+        pairs.sort(key=lambda item: item[0])
+        used_figures, used_captions = set(), set()
+        for gap, fi, ci in pairs:
+            if fi in used_figures or ci in used_captions:
+                continue
+            fig, cap = figures[fi], captions[ci]
+            fig['caption'] = {'id': cap['id'], 'text': (cap.get('text') or '')[:300]}
+            cap['figure_id'] = fig['id']
+            used_figures.add(fi)
+            used_captions.add(ci)
+    return blocks
+
+
 def page_blocks(doc_id, page):
-    """某一页的块，供"结构阅读"视图渲染。参考文献块也会带上编号条目。"""
+    """某一页的块，供"结构阅读"视图渲染。参考文献块也会带上编号条目。
+
+    figure 块与它的图注块在这一步配对（见 pair_figures_captions），配上的
+    双向带 id：图块带 caption，图注块带 figure_id。不落库、不改表——
+    配对只取决于这一页的版面事实，读的时候算即可。
+    """
     with connect() as con:
         rows = con.execute(
-            'SELECT id,page,seq,kind,text,section,level,ref_markers FROM blocks '
+            'SELECT id,page,seq,kind,text,section,level,ref_markers,bbox FROM blocks '
             'WHERE document_id=? AND page=? ORDER BY seq', (doc_id, page)).fetchall()
-    blocks = [{'id': row['id'], 'page': row['page'], 'seq': row['seq'],
-               'kind': row['kind'] or 'paragraph', 'text': row['text'] or '',
-               'section': row['section'], 'level': row['level']} for row in rows]
-    return blocks
+    blocks = []
+    for row in rows:
+        try:
+            box = json.loads(row['bbox'] or '[]')
+        except (TypeError, ValueError):
+            box = []
+        blocks.append({'id': row['id'], 'page': row['page'], 'seq': row['seq'],
+                       'kind': row['kind'] or 'paragraph', 'text': row['text'] or '',
+                       'section': row['section'], 'level': row['level'], 'bbox': box})
+    return pair_figures_captions(blocks)

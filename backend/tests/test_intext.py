@@ -34,11 +34,11 @@ def reset():
                     (DOC, 'it.pdf', 'a' * 64, 'Attention Is All You Need', '1706.03762'))
 
 
-def add_block(seq, text, kind='paragraph', page=1, ref_markers='[]'):
+def add_block(seq, text, kind='paragraph', page=1, ref_markers='[]', bbox='[]'):
     with connect() as con:
         con.execute('INSERT OR REPLACE INTO blocks(id,document_id,page,seq,kind,text,path,bbox,'
                     'ref_markers) VALUES (?,?,?,?,?,?,?,?,?)',
-                    (f'{DOC}-{page}-{seq}', DOC, page, seq, kind, text, '[]', '[]', ref_markers))
+                    (f'{DOC}-{page}-{seq}', DOC, page, seq, kind, text, '[]', bbox, ref_markers))
 
 
 BIB = ('[1] Jimmy Lei Ba, Jamie Ryan Kiros, and Geoffrey E Hinton. Layer normalization. 2016. '
@@ -133,6 +133,86 @@ class PageTest(unittest.TestCase):
         blocks = intext.page_blocks(DOC, 1)
         self.assertEqual([block['kind'] for block in blocks], ['heading', 'paragraph'])
         self.assertEqual(blocks[0]['text'], '1 Introduction')
+
+    def test_page_blocks_pair_figure_with_its_caption(self):
+        """接口层：图块带 caption、图注块带 figure_id，供结构阅读互跳。"""
+        reset()
+        add_block(1, '', kind='figure', bbox='[100, 100, 400, 260]')
+        add_block(2, 'Figure 2: Encoder-decoder stack.', kind='caption', bbox='[100, 268, 400, 300]')
+        blocks = intext.page_blocks(DOC, 1)
+        figure, caption = blocks
+        self.assertEqual(figure['caption']['id'], caption['id'])
+        self.assertIn('Encoder-decoder stack', figure['caption']['text'])
+        self.assertEqual(caption['figure_id'], figure['id'])
+
+
+class FigureCaptionTest(unittest.TestCase):
+    """图注 ↔ 图块的同页配对。错配比不配更糟，所以每条"不该配"的情形都要单独钉住。"""
+
+    @staticmethod
+    def block(id_, kind, text, bbox, page=1):
+        return {'id': id_, 'page': page, 'seq': 0, 'kind': kind, 'text': text, 'bbox': bbox}
+
+    def test_caption_below_figure_pairs_both_ways(self):
+        fig = self.block('fig', 'figure', '', [100, 100, 400, 260])
+        cap = self.block('cap', 'caption', 'Figure 1: The Transformer architecture.', [100, 270, 400, 300])
+        intext.pair_figures_captions([fig, cap])
+        self.assertEqual(fig['caption']['id'], 'cap')
+        self.assertEqual(cap['figure_id'], 'fig')
+
+    def test_caption_above_figure_also_pairs(self):
+        cap = self.block('cap', 'caption', 'Fig. 3: Ablation results.', [100, 60, 400, 92])
+        fig = self.block('fig', 'figure', '', [100, 100, 400, 260])
+        intext.pair_figures_captions([fig, cap])
+        self.assertEqual(fig['caption']['id'], 'cap')
+        self.assertEqual(cap['figure_id'], 'fig')
+
+    def test_table_caption_is_not_paired_to_a_figure(self):
+        # "Table 3: hyperparameters" 与图无关：挂到最近的图上是错配。
+        fig = self.block('fig', 'figure', '', [100, 100, 400, 260])
+        cap = self.block('cap', 'caption', 'Table 3: Hyperparameters of the base model.', [100, 268, 400, 300])
+        intext.pair_figures_captions([fig, cap])
+        self.assertNotIn('caption', fig)
+        self.assertNotIn('figure_id', cap)
+
+    def test_nearest_caption_wins_when_two_figures_share_a_page(self):
+        top = self.block('fig-top', 'figure', '', [100, 100, 400, 200])
+        bottom = self.block('fig-bottom', 'figure', '', [100, 340, 400, 470])
+        cap_top = self.block('cap-top', 'caption', 'Figure 1: Model overview.', [100, 208, 400, 236])
+        cap_bottom = self.block('cap-bottom', 'caption', 'Figure 2: Training curves.', [100, 478, 400, 506])
+        intext.pair_figures_captions([top, bottom, cap_top, cap_bottom])
+        self.assertEqual(top['caption']['id'], 'cap-top')
+        self.assertEqual(bottom['caption']['id'], 'cap-bottom')
+        self.assertEqual(cap_top['figure_id'], 'fig-top')
+        self.assertEqual(cap_bottom['figure_id'], 'fig-bottom')
+
+    def test_caption_in_other_column_is_not_paired(self):
+        # 双栏：左栏图、右栏文字列里恰好有 "Figure N" 的引用性描述，不能配。
+        fig = self.block('fig', 'figure', '', [50, 100, 280, 260])
+        cap = self.block('cap', 'caption', 'Figure 1 shows the same trend.', [320, 110, 540, 140])
+        intext.pair_figures_captions([fig, cap])
+        self.assertNotIn('caption', fig)
+
+    def test_caption_too_far_away_is_not_paired(self):
+        fig = self.block('fig', 'figure', '', [100, 100, 400, 200])
+        cap = self.block('cap', 'caption', 'Figure 4: Appendix result.', [100, 600, 400, 630])
+        intext.pair_figures_captions([fig, cap])
+        self.assertNotIn('caption', fig)
+
+    def test_cross_page_is_not_paired(self):
+        fig = self.block('fig', 'figure', '', [100, 100, 400, 260], page=1)
+        cap = self.block('cap', 'caption', 'Figure 1: Continued.', [100, 268, 400, 300], page=2)
+        intext.pair_figures_captions([fig, cap])
+        self.assertNotIn('caption', fig)
+
+    def test_one_caption_goes_only_to_its_nearest_figure(self):
+        near = self.block('fig-near', 'figure', '', [100, 100, 400, 250])
+        far = self.block('fig-far', 'figure', '', [100, 20, 400, 70])
+        cap = self.block('cap', 'caption', 'Figure 1: Block diagram.', [100, 258, 400, 288])
+        intext.pair_figures_captions([near, far, cap])
+        self.assertEqual(near['caption']['id'], 'cap')
+        self.assertNotIn('caption', far)
+        self.assertEqual(cap['figure_id'], 'fig-near')
 
 
 if __name__ == '__main__':

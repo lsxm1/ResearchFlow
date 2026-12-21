@@ -6,7 +6,12 @@ type Entry = {number: number; page: number; block_id: string; seq: number; text:
   cited: number; first_citation: {block_id: string; page: number} | null};
 /** 正文块。kind 决定渲染成标题、段落还是公式。 */
 type Block = {id: string; page: number; seq: number; kind: string; text: string;
-  section?: string | null; level?: number | null};
+  section?: string | null; level?: number | null;
+  bbox?: number[] | null;
+  /** figure 块：同页配上的图注（由后端 intext.pair_figures_captions 给），没有配对则缺省。 */
+  caption?: {id: string; text: string};
+  /** caption 块：它配到的那张图的块 id。 */
+  figure_id?: string};
 type Index = {entries: Entry[]; stats: {entries: number; markers: number; citations: number;
   unresolved: number[]; orphan: number[]}; note: string};
 
@@ -81,6 +86,15 @@ export function CiteReader({doc, page, jump}: {doc: string; page: number; jump: 
   const known = new Set((index?.entries ?? []).map(entry => entry.number));
   const entryOf = (number: number) => index?.entries.find(entry => entry.number === number);
 
+  // 同页内图注 ↔ 图块互跳：目标就在当前页，不需要走 pending 的跨页等待，直接滚并闪一下。
+  const flashBlock = (id: string) => {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.scrollIntoView({block: 'center'});
+    node.classList.add('flash');
+    window.setTimeout(() => node.classList.remove('flash'), 2600);
+  };
+
   const goCite = (number: number) => {
     const entry = entryOf(number);
     if (!entry) return;
@@ -112,7 +126,25 @@ export function CiteReader({doc, page, jump}: {doc: string; page: number; jump: 
         const Tag = (block.level && block.level <= 2 ? 'h4' : 'h5') as 'h4';
         return <Tag key={block.id} id={`blk-${block.id}`} className={className}>{block.text}</Tag>;
       }
-      if (block.kind === 'formula' || block.kind === 'figure' || block.kind === 'table') {
+      if (block.kind === 'figure') {
+        // 图块本身没有文字（只有版面框）。图注配上了就把图注挂在图下面并可互跳；
+        // 没配上就明说没配上，不拿相邻文字冒充图注——图注可能是图题错、也可能在邻页。
+        const caption = block.caption;
+        return <figure key={block.id} id={`blk-${block.id}`} className={className}>
+          <div className="figure-frame" aria-hidden="true">图 · 原文图像区域</div>
+          {caption
+            ? <figcaption><button className="cite-jump figure-caption-link"
+                onClick={() => flashBlock(`blk-${caption.id}`)}>图注：{caption.text}</button></figcaption>
+            : <figcaption className="reader-note">这一页没有配到图注（可能在相邻页，或原文没有 Figure 编号）。</figcaption>}
+        </figure>;
+      }
+      if (block.kind === 'caption' && block.figure_id) {
+        return <p key={block.id} id={`blk-${block.id}`} className={`${className} caption-linked`}>
+          {block.text}{' '}
+          <button className="cite-jump" title="跳到对应的图"
+            onClick={() => flashBlock(`blk-${block.figure_id}`)}>看图 ↑</button></p>;
+      }
+      if (block.kind === 'formula' || block.kind === 'table') {
         return <pre key={block.id} id={`blk-${block.id}`} className={className}>{block.text}</pre>;
       }
       return <p key={block.id} id={`blk-${block.id}`} className={className}>
