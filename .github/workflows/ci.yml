@@ -64,3 +64,31 @@ jobs:
       - name: Type-check and build
         working-directory: frontend
         run: npm run build
+
+  # 官方 c 组写的是「提供完整可运行的 Docker / 环境变量配置」。
+  # 镜像构建绿只说明层都建出来了；真正会翻车的是运行时：
+  # ADD 拉 OCR 语言包静默失败（健康检查 ocr_available=false）、前端入口目录名
+  # 与后端查找顺序对不上（首页 404，构建不报错）。所以这里 build 完必须跑起来验。
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t researchflow:ci .
+
+      - name: Start container
+        run: |
+          docker run -d --name rf -p 8000:8000 researchflow:ci
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker logs rf
+
+      - name: Smoke test
+        run: python3 scripts/docker_smoke.py
+
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs rf || true

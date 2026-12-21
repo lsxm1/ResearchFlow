@@ -8,7 +8,8 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 RF_DATA_DIR=/data RF_TESSDATA_DIR=/tessdata
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 RF_DATA_DIR=/data RF_TESSDATA_DIR=/tessdata \
+    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 COPY backend/requirements-lock.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --uid 10001 --no-create-home researchflow \
