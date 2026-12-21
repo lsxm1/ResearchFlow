@@ -130,7 +130,7 @@ def main() -> int:
                      'hit_pages': hit_pages, 'hits': hits, 'docs': docs, 'system': system})
         print(f"{case['id']:<3} {case['paper'][:24]:<24} {case['must'][0]:<8} {len(docs):>3} "
               f"{total_pages:>4} {hit_pages:>5} {hits:>5} "
-              f"{str(system.get('seconds', '-')):>6} {str(system.get('steps', '-')):>2} "
+              f"{system.get('seconds', '-')!s:>6} {system.get('steps', '-')!s:>2} "
               f"{'OK' if system.get('ok') else 'MISS':>4}")
 
     hit_pages = [r['hit_pages'] for r in rows if r['hit_pages']]

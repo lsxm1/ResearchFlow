@@ -201,7 +201,7 @@ def pair_figures_captions(blocks):
                     pairs.append((gap, fi, ci))
         pairs.sort(key=lambda item: item[0])
         used_figures, used_captions = set(), set()
-        for gap, fi, ci in pairs:
+        for _gap, fi, ci in pairs:
             if fi in used_figures or ci in used_captions:
                 continue
             fig, cap = figures[fi], captions[ci]
