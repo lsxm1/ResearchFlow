@@ -2,6 +2,11 @@ param([switch]$LocalModel)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+# OpenBLAS 默认按核数开线程池，每个线程都要预留一块内存；在内存吃紧的机器上会
+# 直接以 "Memory allocation still failed after 10 retries" 整进程退出（不是异常，
+# 捕不到也拦不住）。单线程对本项目的向量运算几乎没有性能损失。
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
 if (-not (Test-Path -LiteralPath '.venv\Scripts\python.exe') -or -not (Test-Path -LiteralPath 'frontend\node_modules')) {
     & (Join-Path $PSScriptRoot 'setup.ps1')
     Set-Location -LiteralPath $PSScriptRoot
