@@ -39,32 +39,41 @@ FUTURE_WORK_CHECK_SCHEMA = '''CREATE TABLE IF NOT EXISTS future_work_checks (
 )'''
 
 
-# 解析线程（PDF_POOL）与请求线程会同时写同一个 SQLite 文件。WAL 允许一个写者和多个
-# 读者，但两个写者撞车时会抛 "attempt to write a readonly database"（Windows 上尤其
-# 容易出现，因为 -shm 是独占的）。实测在测试套件里偶发把一篇刚上传的文献判成 failed。
-# 这里给"成批写入"一条专用锁：粒度只覆盖解析写库，不拖慢普通读写。
-_WRITE_LOCK = threading.Lock()
+# 解析线程（PDF_POOL）与请求线程会同时访问同一个 SQLite 文件。WAL 允许一个写者和
+# 多个读者，但两个写者撞车时在 Windows 上会抛 "attempt to write a readonly database"
+# （-shm 是独占的）——2026-12-22 复现：单测连跑 40 次里第 5 次就撞在 documents.py
+# 的 page_count 更新上（那行明明在 write_guard 里，说明撞车的是**没拿锁的那 19 处写库**）。
+#
+# 只靠"每个调用方自觉加 write_guard"守不住：写路径有 19 处，漏一处就会偶发。
+# 改为在 connect() 这一层统一串行：进程内每次开连接都要拿这把 RLock。
+# 读与读也串行了（每次查询毫秒级，本项目单进程单库，代价可接受）；换来的是不可能再有
+# 两个写者同时在库里。
+# 用 RLock 而不是 Lock：同一线程里嵌套 connect()（函数里再调另一个开连接的函数）
+# 必须能重入，否则会自己锁死。
+_LOCK = threading.RLock()
 
 
 @contextmanager
 def write_guard():
-    with _WRITE_LOCK:
+    """兼容旧调用点：connect() 自己就拿同一把可重入锁，这里再拿一次是重入，不会死锁。"""
+    with _LOCK:
         yield
 
 
 @contextmanager
 def connect():
-    con = sqlite3.connect(DB, timeout=30)
-    con.row_factory = sqlite3.Row
-    con.execute('PRAGMA foreign_keys=ON')
-    try:
-        yield con
-        con.commit()
-    except Exception:
-        con.rollback()
-        raise
-    finally:
-        con.close()
+    with _LOCK:
+        con = sqlite3.connect(DB, timeout=30)
+        con.row_factory = sqlite3.Row
+        con.execute('PRAGMA foreign_keys=ON')
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
 
 
 def init_db():
