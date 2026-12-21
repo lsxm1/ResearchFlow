@@ -480,10 +480,12 @@ function App() {
           <div className="paper-list">{!papers.length ? <div className="empty small"><span>▧</span><h3>研究从一篇论文开始</h3><p>上传你的PDF，解析进度会显示在这里。</p></div> : activePapers.map(p => <article className={`paper ${current === p.id ? 'selected' : ''}`} key={p.id}>
             <div className="paper-top"><input type="checkbox" aria-label={`将${p.filename}加入任务`} checked={selected.includes(p.id)} disabled={!['ready','partial'].includes(p.status)} onChange={e => setSelected(s => e.target.checked ? [...s, p.id] : s.filter(x => x !== p.id))}/><button className="paper-title" onClick={() => openPaper(p.id)} title={p.title}>{p.title}</button></div>
             <div className="filename" title={p.filename}>{p.filename}</div><div className="paper-meta"><span className={`state ${p.status}`}>{statuses[p.status] || p.status}</span><span>{p.page_count ? `${p.processed_pages}/${p.page_count}页` : '排队中'}</span>
-              {!!p.scan_pages && <span className={`scan-chip ${p.ocr_pages === p.scan_pages ? '' : 'warn'}`}
-                title={`${p.scan_pages} 页没有文本层；其中 ${p.ocr_pages ?? 0} 页通过 OCR 识别出文字`}>
-                {p.ocr_pages === p.scan_pages ? `OCR ${p.scan_pages} 页` : `OCR ${p.ocr_pages ?? 0}/${p.scan_pages} 页`}
-              </span>}
+              {(p.ocr_pages || p.scan_pages) ? <span className={`scan-chip ${p.scan_pages ? 'warn' : ''}`}
+                title={p.scan_pages
+                  ? `${p.ocr_pages ?? 0} 页通过 OCR 识别出文字；${p.scan_pages} 页未识别出文字`
+                  : `${p.ocr_pages} 页没有文本层，已通过 OCR 识别出文字`}>
+                {p.scan_pages ? `OCR ${p.ocr_pages ?? 0} 页 · 失败 ${p.scan_pages} 页` : `OCR ${p.ocr_pages} 页`}
+              </span> : null}
             </div>
             {['queued','parsing'].includes(p.status) && <progress max={p.page_count || 1} value={p.processed_pages} aria-label="解析进度"/>}
             {p.error && <p className="inline-error">{p.error}</p>}

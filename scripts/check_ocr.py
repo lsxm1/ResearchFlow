@@ -7,7 +7,7 @@
 1. 文献列表上出现扫描页标记（`.scan-chip`），而且数字与接口一致；
 2. 打开扫描件切到「提取文本」，页面上明写"本页文本来自 OCR"；
 3. 标题树是按识别结果重建的（有 L1/L2 层级，不是一堆平铺）；
-4. 「模块计划」页的工具链清单来自后端实注册（7 个，含外部 API 那条）。
+4. 「模块计划」页的工具链清单来自后端实注册（8 个，含外部 API 那条与 make_diagram）。
 
 跑法：先起服务（RF_DATA_DIR=data_test，端口 8016），再
   ./.venv/Scripts/python.exe scripts/check_ocr.py
@@ -159,7 +159,7 @@ def main():
     check('模块计划页出现工具链清单', has_tools, '没有 .tool-grid article')
     if has_tools:
         names = tab.js("[...document.querySelectorAll('.tool-grid code')].map(e => e.textContent.trim())")
-        check('工具数为 7（含外部 API 元数据）', len(names) == 7, str(names))
+        check('工具数为 8（含外部 API 元数据）', len(names) == 8, str(names))
         check('清单里有 lookup_metadata', 'lookup_metadata' in (names or []), str(names))
         check('清单里有 search_arxiv（外部下载）', 'search_arxiv' in (names or []), str(names))
     tab.shot('C4_工具链清单.png')
