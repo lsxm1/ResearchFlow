@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import agent, discovery, documents, prompts, reproducibility, stream, tools, version_diff, workspace
+from . import agent, discovery, documents, prompts, reproducibility, semantic, stream, tools, version_diff, workspace
 from .compare_plan import MAX_PAPERS
 from .config import INSECURE_TLS, MAX_UPLOAD, ROOT, UPLOADS, model_config
 from .db import connect, document, init_db, task
@@ -75,7 +75,9 @@ def health():
             # 光给一个 bool 不够用：缺语言包时界面至少要能说清"缺哪个文件、放哪儿"。
             'ocr': documents.ocr_status(),
             # 如实暴露：演示实例若关了校验，界面上要能看到，不做隐藏开关。
-            'tls_verify': not INSECURE_TLS}
+            'tls_verify': not INSECURE_TLS,
+            # 稠密检索当前用哪个后端：有语义模型用 bge-small（neural），否则 LSA。
+            'embedding': semantic.status()}
 
 
 @app.get('/api/diagnostics')

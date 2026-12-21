@@ -1,11 +1,11 @@
-"""检索层：Sparse（BM25）与 Dense（LSA）双通道，RRF 融合。
+"""检索层：Sparse（BM25）与 Dense（语义向量 / LSA 回退）双通道，RRF 融合。
 
-Dense 通道见 vectors.py：TF-IDF + 截断 SVD 得到 128 维稠密向量。
-选它的理由是可复现（评审环境不下载权重、不要 GPU、不要 key），不是因为它最强；
-`vectors.embed()` 是换成 BGE-M3 的唯一改点。
+Dense 通道见 vectors.py：优先用 ONNX 版 bge-small-en-v1.5（384 维语义向量），
+模型或依赖缺失时自动退回 TF-IDF + 截断 SVD（LSA，128 维），接口不变、可复现。
+`vectors.index()` / `vectors.embed()` 是后端选择的唯一改点。
 
 为什么需要两路：BM25 只认字面重合。问"用了什么显卡"搜不到 "8 NVIDIA P100 GPUs"，
-问 "how many layers" 搜不到 "(L=6, H=1024, A=16)"——这些要靠共现统计拉近。
+问 "how many layers" 搜不到 "(L=6, H=1024, A=16)"——这些只能靠向量拉近。
 """
 import heapq
 import json

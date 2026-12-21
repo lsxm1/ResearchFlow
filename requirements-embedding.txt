@@ -1,0 +1,7 @@
+# 语义向量后端的可选依赖（默认不装；没装或没下载模型时检索自动退回 LSA，不报错）。
+#   ./.venv/Scripts/python.exe -m pip install -r requirements-embedding.txt
+#   ./.venv/Scripts/python.exe scripts/fetch_embedding.py
+# 版本是 2026-12-22 实测通过的组合（Windows / Python 3.13）。Linux / Python 3.12（Docker、CI）
+# 均有对应 wheel，但没在镜像里装——镜像默认走 LSA，保持体积与可复现性。
+onnxruntime==1.32.0
+tokenizers==0.23.3
