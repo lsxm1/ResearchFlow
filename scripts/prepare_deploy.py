@@ -86,7 +86,7 @@ def copy_data(source: str):
     return dest, len(ids)
 
 
-def write_entry(with_env: bool):
+def write_entry(with_env: bool, insecure_tls: bool = False):
     shutil.copy2(ROOT / 'run_server.py', TARGET / 'run_server.py')
     # 云端用**范围版**依赖，不用 lock。
     # lock 里是 numpy==2.5.5，它要求 Python ≥3.11，而发布沙箱的 Python 更老，
@@ -100,19 +100,27 @@ def write_entry(with_env: bool):
         env = ROOT / '.env'
         if not env.is_file():
             raise SystemExit('要带 .env 但根目录没有')
-        # 只带模型相关三项：数据库路径由沙箱的 data/ 决定，不该被本地路径覆盖。
+        # 只带模型与发布环境相关项：数据库路径由沙箱的 data/ 决定，不该被本地路径覆盖。
+        # RF_INSECURE_TLS 必须带：发布沙箱的出网证书链不在 certifi 里，不带就又全部调用失败。
+        keep_prefixes = ('RF_MODEL_', 'RF_OCR', 'RF_INSECURE_TLS', 'RF_DIAGNOSTICS')
         keep = []
         for line in env.read_text(encoding='utf-8').splitlines():
-            if line.strip().startswith(('RF_MODEL_', 'RF_OCR')):
+            if line.strip().startswith(keep_prefixes):
                 keep.append(line)
+        if insecure_tls:
+            # 发布沙箱的出网证书链不在 certifi 里；线上必须显式关闭校验并开放诊断接口。
+            keep.append('RF_INSECURE_TLS=1')
+            keep.append('RF_DIAGNOSTICS=1')
         (TARGET / '.env').write_text('\n'.join(keep) + '\n', encoding='utf-8')
-        print(f'  .env：带入 {len(keep)} 行模型/OCR 配置')
+        print(f'  .env：带入 {len(keep)} 行配置（insecure_tls={insecure_tls}）')
 
 
 def main():
     parser = argparse.ArgumentParser(description='构建可部署目录')
     parser.add_argument('--source', default='data_test', help='从哪个数据目录取库与文献')
     parser.add_argument('--with-env', action='store_true', help='把模型配置写进 deploy/.env')
+    parser.add_argument('--insecure-tls', action='store_true',
+                        help='发布沙箱用：写 RF_INSECURE_TLS=1 + RF_DIAGNOSTICS=1（本地不要开）')
     args = parser.parse_args()
 
     if TARGET.exists():
@@ -123,7 +131,7 @@ def main():
     copy_backend()
     copy_frontend()
     _, count = copy_data(args.source)
-    write_entry(args.with_env)
+    write_entry(args.with_env, args.insecure_tls)
 
     total = sum(f.stat().st_size for f in TARGET.rglob('*') if f.is_file())
     print(f'完成：{total / 1024 / 1024:.1f} MB，{count} 篇文献')
