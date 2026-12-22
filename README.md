@@ -32,14 +32,14 @@
 |---|---|---|
 | **细粒度解析** | 双栏/单栏/扫描件/长文档；标题树、表格、图表、参考文献 | 扫描件 15 页全识别（`scan_pages=0`）；541 页解析 24.9s、内存 +8MB |
 | **语义去重与版本演进** | 按正文指纹判重；同一篇的不同版本合并为一个节点 | v1 vs v7 逐句对齐：112 处实质修订、57 增、30 删 |
-| **抗幻觉问答** | BM25(Sparse) + 128 维 LSA(Dense) 双路召回，RRF 融合；claim 逐条回原文核验 | 官方用例回归 11/11 通过 |
+| **抗幻觉问答** | BM25(Sparse) + 语义向量 bge-small（无模型时回退 128 维 LSA）双路召回，RRF 融合；claim 逐条回原文核验 | 官方用例回归 11/11 通过 |
 | **跨文献对比** | 按字段成表，缺项标"未找到"而不是编；训练硬件/步数支持表格单元格级定位 | 多篇对比产出结构化表格 + 每格出处 |
 | **引用图谱** | 四种中心性互证判"基石"；Future Work 跨论文跨版本去重 + 时间线排除已解决 | 22 篇 → 20 节点、64 条边、8 基石 |
 | **写作辅助** | 提纲 + TikZ/Graphviz/Mermaid 拓扑图脚本；CSV → 表格/柱线/雷达图 + 图注 | — |
 
 ### 两个诚实的设计选择
 
-**Dense 用的是 LSA，不是 embedding 模型。** 128 维 TF-IDF + 截断 SVD，本地计算，不依赖任何模型下载。理由是科研场景常在断网环境，也不想让"能不能检索"取决于能不能拉到 300MB 权重。代价是语义质量不如 bge 这类模型——这一点写在 `vectors.py` 的注释里，不含糊。
+**Dense 默认用 bge-small-en-v1.5（ONNX，384 维）语义向量，模型缺失时自动退回 LSA。** 语义模型本地 CPU 推理（qint8 量化，34MB），不需要 GPU 也不需要 API key，`scripts/fetch_embedding.py` 可一条命令下载并校验 sha256；没装 `onnxruntime` 或模型文件时自动退回 TF-IDF + 截断 SVD 的 128 维 LSA，检索接口与 RRF 融合不变，也可用 `RF_EMBED_BACKEND=lsa` 显式切换。**需要如实说明的是：在 12 道事实题上，换成语义后端并没有带来命中率提升（8/12 vs LSA 9–10/12，样本只有 12 题），所以它是"默认可用的能力"，不是"效果声明"**——详见 [`docs/实验_Agent价值对照.md`](docs/实验_Agent价值对照.md) 补记。
 
 **公式只做定位与原文保全，不做 LaTeX 还原。** 原生 PDF 的公式块能识别、能定位、原文能取；扫描件的公式不做 OCR 猜测。与其把猜错的符号写进证据链，不如标注位置、保留原文。
 
@@ -58,13 +58,13 @@
 
 1. **决策循环**（`loop.py`）：模型每步输出 `{action, args}`，代码执行工具并把结果回灌，再由模型决定下一步。`MAX_STEPS=6`、`MAX_SECONDS=90`，超限标 `budget_exhausted` 而不是假装没找到。轨迹里的"为什么走这一步"由代码比对前后工具返回推导，不取模型自述。
 2. **裁判**（`guardrails.py`）：三级——证据注入打标但不删证据、越权动作执行前拦下、诚信边界只提示不拒答。兜底合成的答案同样要过裁判，兜底不能伪造成功。
-3. **写锁**（`db.py` → `write_guard`）：SQLite 在 WAL 下多写者会撞；删文献不删文件之类的泄漏也在这里收口。
+3. **数据库串行化**（`db.py` → `connect()` 层 `RLock`）：SQLite 在 WAL 下多写者会撞；在 `connect()` 层统一用可重入锁串行化进程内全部 DB 访问（`write_guard()` 保留为同一把锁的别名）。曾偶发的 `attempt to write a readonly database`（约 5%）修复后原失败用例连跑 60/60 通过；多进程部署不在覆盖范围内。
 
 ---
 
 ## 快速开始
 
-**要求**：Python 3.11+、Node.js 20+。
+**要求**：Python 3.12+、Node.js 20+。
 
 ```bash
 pip install -r backend/requirements-lock.txt
@@ -97,7 +97,7 @@ RF_MODEL_API_KEY=sk-...
 ## 验证
 
 ```bash
-# 后端回归（301 项，约 14 秒）
+# 后端回归（313 项，约 30 秒）
 python -m unittest discover -s backend/tests -p "test_*.py"
 
 # 代码规范
@@ -109,14 +109,24 @@ RF_DATA_DIR=data_test python scripts/run_acceptance.py --with-model
 
 # 图谱指标的外部效度检验（与 OpenAlex 全局被引的秩相关）
 RF_DATA_DIR=data_test python scripts/evaluate_graph_metrics.py
+
+# Agent 价值对照（12 题；同模型、同判定函数）
+RF_DATA_DIR=data_test python scripts/evaluate_agent_value.py --mode agent
+
+# 定位成本：不用系统要逐页确认多少页 vs 系统几个锚点页
+RF_DATA_DIR=data_test python scripts/measure_lookup_cost.py
 ```
 
-当前状态：**301 项通过（6 skip）**、ruff 全绿、官方用例 11/11。
+当前状态：**313 项通过（6 skip，约 30 秒）**、ruff 全绿、官方用例 11/11；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
 
-### 实验记录
+### 实验与审计记录
 
 - [`docs/实验_图谱指标外部效度.md`](docs/实验_图谱指标外部效度.md)：库内中心性能否反映学术界真实地位。结果 ρ(入度)=0.457、ρ(PageRank)=0.454、ρ(介数)=0.301 —— 局部图带信息但只是中等强度，介数在 20 节点规模下噪声过大。**这个结果部分否定了我们自己的设计**：PageRank 相对入度没有优势，所以"基石"判定用两者互证，介数只用于识别 bridge。
+- [`docs/实验_Agent价值对照.md`](docs/实验_Agent价值对照.md)：同模型下固定流程基线 6/12 vs Agent 9→10/12（表格检索修复后），代价是约 3 倍步数与 7 倍耗时；附语义向量后端重跑补记（未观察到提升）。
+- [`docs/实验_定位成本与耗时.md`](docs/实验_定位成本与耗时.md)：12 道事实题，不用系统需逐页确认中位 3 页、合计 76 页；系统命中 10/12、每题 1 个锚点页、中位 3.1 秒。
+- [`docs/Prompt审计记录.md`](docs/Prompt审计记录.md)：9 处模型调用点、决策提示词 19 条规则逐条溯源、输出格式四道防线与护栏清单。
 - [`docs/官方用例回归报告.md`](docs/官方用例回归报告.md)：3.1/3.2/3.3 逐条给"官方要什么 / 实测是什么"。
+- [`docs/评估_公式LaTeX还原未做.md`](docs/评估_公式LaTeX还原未做.md)：为什么不做公式 LaTeX 还原、试过什么。
 
 ---
 
@@ -137,8 +147,11 @@ samples/             绘图用 CSV 样例
 
 写在这里，而不是等人来问：
 
-- **并发写偶发失败**：Windows 上 SQLite WAL 的 `-shm` 独占会导致 `attempt to write a readonly database`。已给全部写点加锁，全量回归 18 轮仍出现 1 次（约 5%），单用户操作未复现。彻底解决要改成单写连接架构。
+- **语义后端未带来可观测的命中率提升**：12 道事实题上 bge-small 8/12，LSA 9–10/12；样本太小不能归因，失败点在模型引用选择与裁判拦截而非召回。语义后端因此定位为"默认可用的能力"，不宣称收益。
 - **在线演示关闭了 TLS 校验**：发布沙箱的出网证书链不在 certifi 里（同地址 `verify=False` 能通、返回 401）。用 `RF_INSECURE_TLS=1` 显式开启，`/api/health` 的 `tls_verify` 字段如实返回 `false`；本地默认严格校验。
+- **无检索指标评测**：没有 Recall@k / nDCG，也没有"混合检索 vs 单路 BM25"的量化对照（见 [`docs/技术文档.md`](docs/技术文档.md) §4.2.4）。
+- **无真人效率数据**：只有定位页数/耗时这类可复核的代理指标，没有真人计时或真实用户使用记录。
+- **并发写只覆盖单进程**：`connect()` 层 RLock 保证单进程内串行；多进程/多实例部署未验证。
 - **多智能体没做**：三个角色（取证者/对比者/脉络追溯者）是同一个循环的三套提示，不是独立智能体。对外称"单 agent + 路由"。
 - **公式未结构化**：见上文"设计选择"。
 
