@@ -263,10 +263,11 @@ export function Discovery({open}: {open: OpenPaper}) {
 
 type Idea = {document_id: string; title: string; page: number; quote: string; cue: string; timeline: string | null;
   duplicates: number; terms: string[]; verdict: 'solved' | 'partial' | 'open' | 'unchecked'; why: string;
+  model_rejected?: {document_id: string; title: string; page: number; quote: string; timeline: string; model_reason?: string}[];
   covers?: {wanted: string[]; covered: string[]};
   sources: {document_id: string; title: string; page: number; quote: string; arxiv_id: string; timeline: string | null}[];
   solved_by: {document_id: string; title: string; page: number; quote: string; timeline: string; shared_phrases?: string[]; shared_terms?: string[];
-    checked_by?: 'words' | 'model'; model_reason?: string}[];
+    checked_by?: 'words' | 'words-unverified' | 'model' | 'model-rejected'; model_reason?: string}[];
   still_open_in: {document_id: string; title: string; page: number; timeline: string}[];
   examined: {document_id: string; title: string; timeline: string}[]};
 
@@ -450,9 +451,15 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         {data.summary.by_model ? `（其中 ${data.summary.by_model} 条由模型复核确认，非词面硬匹配）` : ''}。
         {data.method}</p>
       {data.ideas.map((item,i) => {
-        const tone = item.verdict === 'solved' ? 'cited' : item.verdict === 'partial' ? 'partial'
+        const check = item.solved_by[0]?.checked_by;
+        // 三层标签：复核通过（模型二判）→ 已被解决；词面命中但未复核 → 候选回应；被模型否决 → 复核否决
+        const tone = item.verdict === 'solved' ? (check === 'model' ? 'cited' : 'partial')
+          : item.verdict === 'partial' ? 'partial'
           : item.verdict === 'open' ? 'unknown' : 'absent';
-        const label = item.verdict === 'solved' ? '已被解决' : item.verdict === 'partial' ? '部分已解决'
+        const label = item.verdict === 'solved'
+          ? (check === 'model' ? '已被解决（模型复核）'
+            : check === 'words-unverified' ? '候选回应（未复核）' : '已被解决（词面）')
+          : item.verdict === 'partial' ? '部分已解决'
           : item.verdict === 'open' ? '仍开放' : '无法判定';
         return <article className="tool-result idea" key={i}>
           <div className="lineage-head"><strong>{item.verdict === 'solved' && item.solved_by.length
@@ -472,6 +479,10 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
             原文落点：{item.covers.wanted.join('、')}　证据覆盖：{item.covers.covered.length
               ? item.covers.covered.join('、') : '一个都没提到'}</span>}
           <span className="result-note">{item.why}</span>
+          {item.model_rejected?.map(hit => <div key={`rej-${hit.document_id}`}>
+            <blockquote><strong>复核否决：{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0,160)}
+              <span className="result-note">模型理由：{hit.model_reason ?? ''}（已降为「无法判定」，不再展示为已解决）</span></blockquote>
+          </div>)}
           {item.solved_by.map(hit => <div key={hit.document_id}>
             <blockquote><strong>{hit.title}（{hit.timeline}）第 {hit.page} 页</strong> · {hit.quote.slice(0,240)}
               <span className="result-note">共用词：{(hit.shared_phrases?.length ? hit.shared_phrases : hit.shared_terms ?? []).join('、') || '无（模型复核，非词面命中）'}

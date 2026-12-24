@@ -123,7 +123,7 @@ figcaption em { font-style: normal; }
 <li><strong>AI 辅助</strong>：Claude / Codex 参与代码实现与重构；豆包（Doubao）作为独立评审对项目做了三轮外部评价，其中指出的"numpy 未写入依赖""document_id 静默兜底""公开仓库停在旧版本"等问题经核实后均已修复。</li>
 <li><strong>样本数据</strong>：使用 arXiv 公开论文，来源与许可见 <code>THIRD_PARTY.md</code>。</li>
 </ul>
-<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（323 项回归、11/11 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
+<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（326 项回归、12/12 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
 <hr>
 <h2 id="_2">二、需求分析</h2>
 <h3 id="21">2.1 官方六大功能模块与我们对应实现</h3>
@@ -213,8 +213,8 @@ figcaption em { font-style: normal; }
 <tr>
 <td>3.2 541 页长文档</td>
 <td>真实教材解析完成</td>
-<td>未下载原件（SKIP）；同规模合成件 24.9s / +8MB</td>
-<td>SKIP</td>
+<td>541 页 ready、文本页 537、结构块 6,344</td>
+<td>PASS</td>
 </tr>
 <tr>
 <td>3.3 内文引用双向跳转</td>
@@ -254,7 +254,7 @@ figcaption em { font-style: normal; }
 </tr>
 </tbody>
 </table>
-<p><strong>结果：11/11 通过，1 项 SKIP</strong>（541 页真实教材未下载原件，如实标注而非用合成件冒充）。</p>
+<p><strong>结果：12/12 通过、0 SKIP</strong>（541 页真实教材已下载原件并实测：正文抽取 5.9s、结构重建 152.7s、结构块 6,344）。</p>
 <h3 id="23">2.3 非功能需求</h3>
 <table>
 <thead>
@@ -283,7 +283,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>长文档</td>
 <td>500 页级不 OOM</td>
-<td>541 页 24.9s、内存 +8MB；MuPDF 位图用完即缩 store</td>
+<td>真实 541 页教材 ready（结构块 6,344）；MuPDF 位图用完即缩 store</td>
 </tr>
 </tbody>
 </table>
@@ -550,7 +550,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>长文档（500+ 页）</td>
 <td>逐页解析 + 位图即时释放</td>
-<td>541 页 24.9s，内存 +8MB</td>
+<td>真实教材 541 页：正文抽取 5.9s、结构重建 152.7s、结构块 6,344；合成件 24.9s / +8MB</td>
 </tr>
 </tbody>
 </table>
@@ -813,7 +813,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 - 候选池排除"带 <code>et al.</code> 又不带第一人称"的综述引用句；模型复核要求返回 <code>confidence</code>，<strong>只采信 <code>high</code></strong>，
   且提示写明"只认该论文自己做的工作，同主题相关工作不算"；发布声明句（<code>we release / publicly available</code>）两边都排除。</p>
 <p>全库实测（23 篇含 541 页教材，12-24 晚重算）：原文自述方向 <strong>54 条</strong>，去重合并 6 条后剩 <strong>48 条</strong>，展示前 40 条（8 条超出展示上限）；
-判定为 <strong>2 solved / 0 partial / 0 open / 38 unchecked</strong>（词面判据：Longformer→Fastformer、BERT→GPT-3 两条；其中 BERT→GPT-3 经逐条质询模型后为假阳性，见 <code>docs/FutureWork_真实正例.md</code>）——
+判定为 <strong>1 solved / 0 partial / 0 open / 39 unchecked</strong>（词面判据先给出 2 条；其中 BERT→GPT-3 被模型二判否决 → 降级并保留 <code>model_rejected</code>，只有 Longformer→Fastformer 通过；见 <code>docs/FutureWork_真实正例.md</code>）——
 "明确回应"的采信门槛，原判 11 条 solved 的经复核全是假阳性。unchecked 占满不是机制失效：机制是否工作
 由受控用例 <code>scripts/demo_future_work.py</code> 验证（2019 年提出句 + 2020 年后继论文的明确成果句 → 判 solved 并贴出证据句）。</p>
 <figure><img alt="图 6 Future Work 四态" src="未来工作判定.png"><figcaption><em>图 6　Future Work 条目：每条给状态标签、原文摘录与「原文第 N 页」锚点；无后继时明写"无从对照，不判"。</em></figcaption></figure>
@@ -840,7 +840,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <hr>
 <h2 id="_5">六、测试与部署</h2>
 <h3 id="61">6.1 测试策略</h3>
-<p><strong>323 项回归，约 40 秒跑完。</strong> 组织原则：</p>
+<p><strong>326 项回归，约 40 秒跑完。</strong> 组织原则：</p>
 <table>
 <thead>
 <tr>
@@ -941,7 +941,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>CI</td>
-<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 323 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
+<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 326 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
 </tr>
 <tr>
 <td>容器</td>
@@ -949,7 +949,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>干净环境验证</td>
-<td>按 lock 重建 venv，323 项全过，与开发环境结果一致</td>
+<td>按 lock 重建 venv，326 项全过，与开发环境结果一致</td>
 </tr>
 <tr>
 <td>一键验收</td>
@@ -968,15 +968,15 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <tbody>
 <tr>
 <td>541 页 PDF 解析</td>
-<td>24.9 秒，内存 +8 MB</td>
+<td>真实教材：抽取 5.9s / 结构重建 152.7s；合成件 24.9s / 内存 +8 MB</td>
 </tr>
 <tr>
-<td>22 篇文献图谱</td>
-<td>20 节点 69 边（5 基石 + 2 桥接），实时计算无卡顿</td>
+<td>23 份文献（22 篇论文 + 541 页教材）图谱</td>
+<td>21 节点 69 边（5 基石 + 2 桥接），实时计算无卡顿</td>
 </tr>
 <tr>
 <td>后端回归</td>
-<td>323 项 / 约 40 秒</td>
+<td>326 项 / 约 40 秒</td>
 </tr>
 <tr>
 <td>前端构建</td>
@@ -1033,8 +1033,8 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <h2 id="_7">八、总结与展望</h2>
 <h3 id="81">8.1 已完成</h3>
 <ul>
-<li>六大功能模块全覆盖，官方测试用例 11/11 通过（1 项 SKIP 已如实标注）</li>
-<li>323 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
+<li>六大功能模块全覆盖，官方测试用例 12/12 通过（0 SKIP）</li>
+<li>326 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
 <li>在线演示可用，Agent 模式端到端跑通；Docker 镜像在 CI 内实际构建并起容器通过冒烟</li>
 <li>图谱在 22 篇规模下成型：20 节点、69 边、5 基石 + 2 桥接</li>
 <li>四份可复核的实验：图谱指标外部效度（ρ 0.557/0.543/0.388）、Agent 价值对照（公平化重跑：基线 12/12 vs Agent 12/12，步数 1 vs 2.1、耗时 1.7s vs 5.0s）、

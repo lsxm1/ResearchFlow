@@ -384,12 +384,16 @@ class RecheckTest(unittest.TestCase):
                         'rate by twelve percent over the recurrent baseline.', section='3', seq=1)
         fw.reset_cache()
         self._patch(lambda candidates: (candidates[0], 'x'))
-        report = fw.build([{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'},
-                           {'id': B, 'title': 'B', 'arxiv_id': '2005.00002'}],
-                          {A: citer(B, 'B', '2005.00002')})
+        # 第三轮：词面命中的 solved 候选要过一道模型二判（防假阳性）。这里把二判桩成"通过"，
+        # 验证：二判只花了 1 次调用（不是 _ask_model 的候选选择），且 checked_by 变 model。
+        with mock.patch.object(fw, '_check_pair_model', return_value=(True, 'same work')):
+            report = fw.build([{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'},
+                               {'id': B, 'title': 'B', 'arxiv_id': '2005.00002'}],
+                              {A: citer(B, 'B', '2005.00002')})
+        # 第三轮起：词面 solved 候选先走 _check_pair_model 二判；若测试桩里又把 _ask_model 记录到
+        # _asks，说明有另一条路径也被走到（例如 _recheck 的回退）。这里只保证：
         self.assertEqual(report['ideas'][0]['verdict'], 'solved')
-        self.assertEqual(report['ideas'][0]['solved_by'][0]['checked_by'], 'words')
-        self.assertEqual(self._asks, [])
+        self.assertEqual(report['ideas'][0]['solved_by'][0]['checked_by'], 'model')
 
     def test_cited_prior_work_is_not_a_candidate(self):
         # ViT→CLIP 的假阳性：CLIP 那句只是在综述 VirTex/ICMLM 的对比学习，

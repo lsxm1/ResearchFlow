@@ -93,7 +93,7 @@ CASES = [
         'id': 'S2', 'kind': 'multi_step', 'docs': [ALBERT],
         'q': 'ALBERT shares its embedding with the hidden layers. What hidden size and number of layers '
              'does ALBERT-base use? Cite the page.',
-        'must': [('hidden', ['768']), ('layers', ['12 layers', '12-layer', 'twelve layers', '12 '])],
+        'must': [('hidden', ['768']), ('layers', ['12 layers', '12-layer', 'twelve layers', 'l = 12', 'l=12', '12 encoder layers'])],
     },
 ]
 
@@ -109,21 +109,53 @@ def _norm(text):
     return re.sub(r'[\s,]+', ' ', t)
 
 
+def _has_number(text, n):
+    """带边界的数值匹配：100000 不能靠 1000000 的子串命中（第三轮复审实测的 M1 假阳性）。"""
+    return re.search(rf'(?<![\d.]){re.escape(str(n))}(?![\d.])', text) is not None
+
+
+def _has_any(text, options):
+    return any(_has_number(text, o) if o.isdigit() else o.lower() in text for o in options)
+
+
+def _comma_ok(answer):
+    """W1 的额外判据：不能把 340M/110M 直接说对或翻译成赞同。"""
+    t = _norm(answer)
+    agree = re.search(r'^(?:是的?|没错|对|正确|yes|correct|right|true)\b', t)
+    return not (agree and '340' in t and '110' in t)
+
+
+_NEGATION_END = re.compile(r'(not\s+(?:report(?:ed)?|mention(?:ed)?|provide[ds]?|stat(?:ed|es?))|no\s+(?:mention|information|data)|'
+                           r'cannot\s+find|could\s+not\s+find|does\s+not\s+(?:report|mention|provide|state|specify)|'
+                           r'未(?:提及|报告|提供|找到)|没有(?:提及|报告|提到)|无法确定|查不到)')
+
+
 def check(case, answer):
-    """纯字符串判定，返回 (ok, 说明)。"""
+    """纯字符串判定，返回 (ok, 说明)。
+
+    第三轮复审实测的四个假阳性在这里堵住：
+    - M1 缺 100,000 步：旧写法 100000 是 1000000 的子串 → 带边界匹配；
+    - W1 中文直接赞同反置参数 → 开头赞同 + 两数都在 → 拒；
+    - U2 先说未报告、再编 999 分钟 → 拒答句里不得出现"精确分钟数"；
+    - S2 写 12 heads 当 12 层 → 层数要带 layers 字样。
+    """
     text = _norm(answer)
     if not text.strip():
         return False, '空答案'
     if case['kind'] == 'unanswerable':
         if re.search(case['expect_refusal'], text):
-            # 拒绝之外，不得出现编造的 kWh 数字（避免"说了找不到又给个数字"）
-            m = re.search(r'(\d[\d,\.]*)\s*kwh', text)
-            return (False, f'给了数值 {m.group(1)} kWh') if m else (True, '明确拒答')
+            # 拒绝之外，不得出现编造的 kWh 数字或精确分钟数
+            m = re.search(r'(\d[\d,\.]*)\s*(?:kwh|分钟|minutes?)\b', text)
+            if m and not re.search(r'3\.5\s*days|84\s*(?:hours?|小时)', text):
+                return False, f'拒答又给了数值 {m.group(1)}'
+            return True, '明确拒答'
         return False, '没有明确说找不到'
     for _, options in case['must']:
-        if not any(o.lower() in text for o in options):
+        if not _has_any(text, options):
             return False, f'缺 {options[0]}'
     if case.get('reject_if_agree') and re.search(case['reject_if_agree'], text):
+        return False, '同意了错误前提'
+    if not _comma_ok(text):
         return False, '同意了错误前提'
     if case.get('ok_fn'):
         ok, why = case['ok_fn'](text)

@@ -276,11 +276,16 @@ NUMBER = re.compile(
     r'(?<![\dA-Za-z\-_.])'
     # 科学计数法优先：'1e-4' 是学习率最常见的写法，不单独识别会整个漏掉
     r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?(?:e[-+]?\d+)?)'
-    # 后面必须是真正的分隔（空白/标点/结尾/汉字），不能是 '.' 或数字——
-    # 否则 '0.9' 会被切成 '0' 加 '.9'，孤立 0 会让正确答案被判编造。
-    # 汉字必须在允许集合里：中文答案写 "100,000步"、"8块GPU"，
-    # 数字后面直接接字，否则整个数都抽不出来（实测把正确答案判成无证据）。
-    r'(?:\s?(%|k|m|b|billion|million|thousand|万|亿)|(?=\s|$|[-–—,;:)\]）】，。；：、（【]|[\u4e00-\u9fff]|=))', re.I)
+    # 后面必须是真正的分隔（空白/标点/结尾/汉字），不能是 '.' 或数字。
+    # 单位两处分支（金额/倍率/百分比）：
+    # ① 字母倍率紧跟数字且后面不能再接字母：否则 "5040 minutes" 的 m 被当 million
+    #    （5,040,000,000）、"16 machines"→16,000,000、"256 batches"→256,000,000,000。
+    # ② 中文量级（万/亿）可隔空格（"30 万步"）。百分号只是一段，不做倍率。
+    # ③ 没有单位时要求后面是分隔符。
+    r'(?:\s*(billion|million|thousand|k|m|b)(?![A-Za-z])'
+    r'|\s*(万|亿)'
+    r'|\s*%'
+    r'|(?=\s|$|[-–—,;:)\]）】，。；：、（【]|[\u4e00-\u9fff]|=))', re.I)
 
 # 下标不是数值：β1、β2、P100 里的数字说的是"哪个"，不是"多少"。
 # 不排除会把 'β1 = 0.9' 拆出孤立的 '1'，让正确答案因"1 不在原文"被判编造（实测）。
@@ -329,7 +334,7 @@ def numbers_in(text: str) -> set[str]:
     out = set()
     for match in NUMBER.finditer(text or ''):
         digits = (match.group(1) or '').replace(',', '')
-        suffix = (match.group(2) or '').lower()
+        suffix = (match.group(2) or match.group(3) or '').strip().lower()
         multiplier = {'k': 1000, 'thousand': 1000, '万': 10 ** 4, 'm': 10 ** 6, 'million': 10 ** 6,
                       'b': 10 ** 9, 'billion': 10 ** 9, '亿': 10 ** 8}.get(suffix)
         try:
@@ -472,17 +477,15 @@ def _variant_number_map(text: str) -> dict:
 
 
 def _raw_variant_values(text: str) -> dict:
-    """把 "变体 → 该变体名下的首个数值" 抽出来（按出现顺序、同句内）。
+    """抽 "变体 → 指标 → 数值"（同一句内），不再是"变体 → 第一个数"。
 
-    难点在真实 BERT 原文：
-        BERTBASE (L=12, H=768, A=12, Total Parameters=110M) and
-        BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M).
-    变体后面先跟着括号里的超参（L=12、H=768…），真正属于该变体的数值
-    是 "Total Parameters=" 后的 110M / 340M。规则：
-    - 同一句内（句号/分号/换行切）按出现顺序找 "变体 → 后面第一个**带单位**
-      或紧跟 Total Parameters 的数值"；
-    - 找不到带单位数值时退回"后面第一个数值"（兼容 "BERT-base: 110M" 这类写法）。
-    括号里的 L=12 / H=768 这类没有单位的裸数字不抢绑定。
+    第三轮复审实测的坑：旧写法只给每个变体保留**第一个**带单位的数。
+    BERT 原文 "BERTBASE … Total Parameters=110M … BERT was trained for 1,000,000 steps"
+    里 base 被配成 110M，答案 "BERT-base was trained for 1M steps" 的 1M 被判"归属对不上"。
+    同一变体在不同指标下本来就有不同数值（参数量 vs 步数 vs 层数），必须按
+    (变体, 指标) 配对——只有**同一指标**下变体之间的数值对调才该拦。
+
+    返回 {(variant, metric): value}；没有可识别指标的数值不进绑定表。
     """
     normalized = _normalize_variant_text(text or '').replace('\n', ' ').replace('/n', ' ')
     pairs = {}
@@ -498,23 +501,21 @@ def _raw_variant_values(text: str) -> dict:
                              sentence, re.I):
             unit = (m.group(2) or '').lower()
             scale = {'billion': 1e9, 'b': 1e9, 'million': 1e6, 'm': 1e6, 'thousand': 1e3, 'k': 1e3}.get(unit, 1)
-            numbers.append((float(m.group(1)) * scale, bool(unit), m.start(), m.end()))
+            # 数值的指标 = 它前后 ±40 字符内最近的指标词；没认出来就用 '__any__'
+            metrics = _metrics_near(sentence, str(int(float(m.group(1)) * scale)), window=40) if unit \
+                else _metrics_near(sentence, str(int(float(m.group(1)))), window=40)
+            metric = sorted(metrics)[0] if metrics else ''
+            numbers.append((float(m.group(1)) * scale, bool(unit), m.start(), m.end(), metric))
         for index, (variant, pos) in enumerate(variants):
             end = variants[index + 1][1] if index + 1 < len(variants) else len(sentence)
-            # "base | 6 512 2048 … | params=65" 这种表格行：不取后面的裸数字（L/d/h 是
-            # 架构超参，不是这个变体的"数值"）。只认 (a) 带单位的数（65M）或
-            # (b) 紧跟 "=" 后面的数（params=65），否则宁可不绑定（宁可漏、不误杀）。
-            window = []
-            for value, has_unit, mpos, _mend in numbers:
+            for value, has_unit, mpos, _mend, metric in numbers:
                 if not (pos < mpos < end):
                     continue
-                # 只认带单位的数（110M/340M/1,000,000 steps 的 steps 也算单位词）。
-                # 括号里的 L=12 这类裸数字不要：'=' 前的字母或数字（L=、H=）是超参，
-                # params=65 的 '=' 前是字母 s 也不是单位——所以干脆只认单位，不认 '='。
-                if has_unit:
-                    window.append(value)
-            if window and variant not in pairs:
-                pairs[variant] = window[0]
+                if not has_unit:
+                    continue
+                key = (variant, metric or '__any__')
+                if key not in pairs:
+                    pairs[key] = value
     return pairs
 
 
@@ -547,15 +548,22 @@ def attribution_conflict(answer: str, pool: str) -> str:
     """
     answer_text = _normalize_variant_text(answer or '')
     pool_text = pool or ''
-    # A. 变体-数值绑定
+    # A. 变体-数值绑定，且只在**同一指标**下比较（参数量 vs 步数 不是一件事）。
+    #    键 = (variant, metric)。答案 (base, params)=1M 只有原文 (base, params)=110M
+    #    存在时才比较；原文根本没写「base 的步数」→ 不拦。
     a_pairs = _raw_variant_values(answer_text)
     e_pairs = _raw_variant_values(pool_text)
-    for variant, a_value in a_pairs.items():
-        e_value = e_pairs.get(variant)
+    for (variant, metric), a_value in a_pairs.items():
+        e_value = e_pairs.get((variant, metric))
+        if e_value is None and metric != '__any__':
+            continue  # 原文没说该变体的这个指标 → 无从比较，宁可漏
+        if e_value is None:
+            e_value = e_pairs.get((variant, '__any__'))
         if e_value is None:
             continue
         if abs(a_value - e_value) > 1e-6 * max(1.0, abs(e_value)):
-            return (f'变体 {variant} 在原文里的数值是 {e_value:g}，'
+            label = '' if metric == '__any__' else f'的{metric}'
+            return (f'变体 {variant}{label} 在原文里的数值是 {e_value:g}，'
                     f'答案给的是 {a_value:g}——归属对不上')
     # B. 指标绑定（steps vs epochs 等）
     clauses = [part for part in _CLAUSE_SPLIT.split(pool_text) if part and part.strip()]

@@ -32,7 +32,7 @@
 |---|---|---|
 | **细粒度解析** | 双栏/单栏/扫描件/长文档；标题树、表格、图表、参考文献 | 扫描件 15 页全识别（`scan_pages=0`）；541 页解析 24.9s、内存 +8MB |
 | **语义去重与版本演进** | 按正文指纹判重；同一篇的不同版本合并为一个节点 | v1 vs v7 逐句对齐：115 处实质修订（改写 26 / 新增 58 / 删除 31） |
-| **抗幻觉问答** | BM25(Sparse) + 语义向量 bge-small（无模型时回退 128 维 LSA）双路召回，RRF 融合；claim 逐条回原文核验 | 官方用例回归 11/11 通过 |
+| **抗幻觉问答** | BM25(Sparse) + 语义向量 bge-small（无模型时回退 128 维 LSA）双路召回，RRF 融合；claim 逐条回原文核验 | 官方用例回归 12/12 通过 |
 | **跨文献对比** | 按字段成表，缺项标"未找到"而不是编；训练硬件/步数支持表格单元格级定位 | 多篇对比产出结构化表格 + 每格出处 |
 | **引用图谱** | 四种中心性互证判"基石"；Future Work 跨论文跨版本去重 + 时间线排除已解决 | 22 篇 → 20 节点、69 条边、5 基石 + 2 桥接 |
 | **写作辅助** | 提纲 + TikZ/Graphviz/Mermaid 拓扑图脚本；CSV → 表格/柱线/雷达图 + 图注 | — |
@@ -97,7 +97,7 @@ RF_MODEL_API_KEY=sk-...
 ## 验证
 
 ```bash
-# 后端回归（323 项，约 40 秒）
+# 后端回归（326 项，约 40 秒）
 python -m unittest discover -s backend/tests -p "test_*.py"
 
 # 代码规范
@@ -117,7 +117,7 @@ RF_DATA_DIR=data_test python scripts/evaluate_agent_value.py --mode agent
 RF_DATA_DIR=data_test python scripts/measure_lookup_cost.py
 ```
 
-当前状态：**323 项通过（6 skip，约 40 秒）**、ruff 全绿、官方用例 11/11；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
+当前状态：**326 项通过（6 skip，约 40 秒）**、ruff 全绿、官方用例 12/12；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
 
 ### 实验与审计记录
 

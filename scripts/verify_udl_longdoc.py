@@ -59,8 +59,11 @@ def main():
             has_blocks = con.execute('SELECT count(*) FROM blocks WHERE document_id=?', (row['id'],)).fetchone()[0]
     tracemalloc.start()
     if row is None:
-        registered = documents.register_pdf(out, FILENAME, checksum, title='Understanding Deep Learning')
-        doc_id = registered['id'] if isinstance(registered, dict) else registered
+        # register_pdf 返回 (row, duplicate) 元组 —— 不是 row 本身。
+        # 第三轮复审：空数据目录首次运行时把元组当 id 绑定，报 sqlite3.ProgrammingError。
+        registered, _duplicate = documents.register_pdf(out, FILENAME, checksum,
+                                                         title='Understanding Deep Learning')
+        doc_id = registered['id']
         print(f'注册 {doc_id}，开始后台解析…')
     else:
         doc_id = row['id']

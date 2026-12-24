@@ -212,10 +212,23 @@ def case_comparison(report, client, with_model):
     task = wait_task(client, created.json()['id'])
     table = (task.get('result') or {}).get('comparison') or {}
     rows = table.get('rows') or []
-    report.add('3.3 多篇跨文献对比',
-               '对比表行数 >= 2，且缺项标"未找到"',
-               f"status={task['status']}, 对比行 {len(rows)}",
-               task['status'] == 'completed' and len(rows) >= 2)
+    # 第三轮复审：只查 status+行数会放过"表格有 1,000,000 但自然语言答案说原文未报告"的翻车。
+    # 增加实质断言：表格里 BERT 的训练步数（1,000,000）与硬件（TPU）被取到，
+    # 且最终答案没有把「BERT 未报告」这种错话当结论。
+    claims = (task.get('result') or {}).get('claims') or []
+    answer = ' '.join(str(c.get('text') or '') for c in claims)
+    bert_id = next((d['id'] for d in docs if d['id'] == find_doc('BERT')['id']), None)
+    schedule = next((row for row in rows if row.get('key') == 'schedule'), None)
+    bert_cell = next((cell for cell in (schedule or {}).get('cells', [])
+                      if cell.get('document_id') == bert_id), None)
+    cell_text = str(bert_cell or '')
+    table_ok = ('1000000' in cell_text.replace(',', '')) or ('1,000,000' in cell_text)
+    answer_says_missing = ('bert' in answer.lower() and
+                           ('未报告' in answer or '未提及' in answer or 'not report' in answer.lower()))
+    detail = f"status={task['status']}, 对比行 {len(rows)}, 表格含 BERT 1,000,000={table_ok}"
+    ok = (task['status'] == 'completed' and len(rows) >= 2 and table_ok and not answer_says_missing)
+    report.add('3.3 多篇跨文献对比', '对比表行数 >= 2、BERT 步数 1,000,000 进表、答案不得称 BERT 未报告',
+               detail, ok)
 
 
 def case_intext(report, client):

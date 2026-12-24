@@ -149,9 +149,6 @@ def _lsa_build(rows):
     # np.zeros 直接 MemoryError，整条混合检索连带任务一起失败。先在入口兜住：
     # 用同样的 terms() 词项做维数估计，超限就返回 None，调用方退回纯 BM25
     # （retrieval.retrieve_hybrid 本来就支持 dense 缺失）。
-    size_est = len(rows)
-    if size_est * MAX_VOCAB > LSA_MAX_DENSE_CELLS:
-        return None
     bag = []
     for row in rows:
         tokens = [token for token in terms(row['text'] or '') if token not in STOP]
@@ -163,6 +160,13 @@ def _lsa_build(rows):
     vocab = {token: position
              for position, (token, _) in enumerate(freq.most_common(MAX_VOCAB))}
     if len(vocab) < 4:
+        return None
+    # 用**实际词表大小**做内存预算，而不是 len(rows) * MAX_VOCAB 的乐观上界。
+    # 旧写法：普通论文 149 段 × 20,000 词 = 2.98M > 2.5M 上限 → 直接跳过 LSA，
+    # 全库 23 篇只有 2 篇能建稠密索引（混合检索实际退化成 BM25）。
+    # 真实词表只有 1,000–5,800 词，149 段 × 1,667 词 ≈ 1MB，完全能建。
+    size = len(rows)
+    if size * len(vocab) > LSA_MAX_DENSE_CELLS:
         return None
     size = len(rows)
     idf = np.zeros(len(vocab), dtype=np.float32)
