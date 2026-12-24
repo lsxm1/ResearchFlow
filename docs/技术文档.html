@@ -812,8 +812,8 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 - 引用编号/年份不进信息词；共享实词门槛 2→3 <strong>且必须共享短语</strong>；点名了模型/系统的方向，证据句必须也提到它；
 - 候选池排除"带 <code>et al.</code> 又不带第一人称"的综述引用句；模型复核要求返回 <code>confidence</code>，<strong>只采信 <code>high</code></strong>，
   且提示写明"只认该论文自己做的工作，同主题相关工作不算"；发布声明句（<code>we release / publicly available</code>）两边都排除。</p>
-<p>全库实测（22 篇，12-24 重算）：原文自述方向 <strong>50 条</strong>，去重合并 6 条后剩 <strong>44 条</strong>，展示前 40 条（4 条超出展示上限）；
-判定为 <strong>0 solved / 0 partial / 0 open / 40 unchecked</strong>——收紧后模型复核跑了 12 次（预算封顶），没有一条达到
+<p>全库实测（23 篇含 541 页教材，12-24 晚重算）：原文自述方向 <strong>54 条</strong>，去重合并 6 条后剩 <strong>48 条</strong>，展示前 40 条（8 条超出展示上限）；
+判定为 <strong>2 solved / 0 partial / 0 open / 38 unchecked</strong>（词面判据：Longformer→Fastformer、BERT→GPT-3 两条；其中 BERT→GPT-3 经逐条质询模型后为假阳性，见 <code>docs/FutureWork_真实正例.md</code>）——
 "明确回应"的采信门槛，原判 11 条 solved 的经复核全是假阳性。unchecked 占满不是机制失效：机制是否工作
 由受控用例 <code>scripts/demo_future_work.py</code> 验证（2019 年提出句 + 2020 年后继论文的明确成果句 → 判 solved 并贴出证据句）。</p>
 <figure><img alt="图 6 Future Work 四态" src="未来工作判定.png"><figcaption><em>图 6　Future Work 条目：每条给状态标签、原文摘录与「原文第 N 页」锚点；无后继时明写"无从对照，不判"。</em></figcaption></figure>
