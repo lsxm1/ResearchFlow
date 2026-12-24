@@ -38,7 +38,7 @@
 | 4 | 兜底合成 | `loop._fallback_answer` | 连续空答案或重规划用尽时，用已检索证据合成 | `{"answer": "...", "refs": [...]}` | 合成结果**仍须过同一个 `critic`**；不过则 `no_answer`，不标 `completed` |
 | 5 | 对比规划 | `compare_plan.plan_with_model` | 为每个对比维度生成英文查询词；可推断单篇场景的目标论文 | `{"queries": {"field_key": "short terms"}, "target": {...}}` | 查询词键不在白名单 `FIELDS` 内直接丢弃；推断的 target 必须同时在问题原文与论文标题中按词出现，否则忽略 |
 | 6 | 对比格子摘要 | `comparison.summarize_cells` | 从候选摘录里摘出一句回答该维度的原文（或中文摘要） | `{"cells": [{"field", "document_id", "source_id", "text", "quote"}]}` | `quote` 必须是候选摘录的**原文子串**且 ≥12 字，否则该格保持 `candidate`，不进表格 |
-| 7 | 未来工作复核 | `future_work._ask_model` | 在候选句里挑出「真的做掉了这条方向」的一句 | `{"match": <1..N 的序号>, "why": "<20 词>"}`，不选则 `match=0` | 模型**只做选择题**：越界、`0`、非整数、异常一律按「没选中」；页码与原文由本地数据给出，模型编不出不存在的句子 |
+| 7 | 未来工作复核 | `future_work._ask_model` | 在候选句里挑出「真的做掉了这条方向」的一句 | `{"match": <1..N 的序号>, "confidence": "high\|medium\|low", "why": "<20 词>"}`，不选则 `match=0` | 模型**只做选择题**：越界、`0`、非整数、异常一律按「没选中」；**只采信 `confidence=high`**（12-24 收紧：放宽通道把同主题相关工作判成已解决）；候选池排除带 `et al.` 不带第一人称的综述引用句；页码与原文由本地数据给出 |
 | 8 | 对照翻译 | `bilingual.SYSTEM` | 双语左右对照，逐条译成目标语言 | `{"items": [{"id": 1, "zh": "..."}]}`，条数与 id 必须与输入一致 | 条数/id 对不上或截断 → 折半重试；仍失败则留空（不落错位译文）。译文侧另有「数字/单位逐字一致」「不能照抄原文」两道机器校验，不过就在界面标出 |
 | 9 | 正文翻译 | `authoring.translate_block` | 阅读面板选中段落的翻译 | 纯文本（或 JSON `{"translation": "..."}`） | `finish_reason=length` → 在词边界拆成两段分别重译；占位符 `__RF_KEEP_N__` 必须原样保留 |
 

@@ -1,6 +1,9 @@
 # 实验：Agent 到底带来了什么
 
-**日期**：2026-12-05　**样本**：12 道可从原文核对的事实题　**模型**：deepseek-chat（两组相同）
+**日期**：2026-12-05（12-24 复核轮重跑）　**样本**：12 道可从原文核对的事实题　**模型**：deepseek-chat（两组相同）
+
+> **阅读提示**：本文按时间保留了 12-05 的原始记录与两轮补记，但**结论以文末「复核轮（12-24）」为准**：
+> 修掉选文、判分、基线的五处错误后，两组都是 12/12，早先"6/12 → 9/12"的差值不再成立。
 
 ## 为什么要做这个实验
 
@@ -147,3 +150,48 @@ RF_DATA_DIR=data_test ./.venv/Scripts/python.exe scripts/evaluate_agent_value.py
    之后进程内 0.06s、磁盘缓存 `data/embeddings/*.npz` 跨进程复用（键 = 模型签名 + 逐块正文摘要）。
 4. 所以语义后端保留为**默认可用的能力**（有模型就用），但不据此宣称"命中率提升"。
    想复现 LSA 结果：`RF_EMBED_BACKEND=lsa`。
+
+## 复核轮：题目、判分、基线三处修正后重跑（12-24 14:3x）
+
+外部评审指出这组实验的五处问题，逐条改掉后重跑：
+
+| 问题 | 改法 |
+|---|---|
+| 选文按 `title LIKE '%BERT%' ORDER BY page_count DESC`，BERT 的题实际可能落到 ALBERT 上 | 每题按 **arXiv 编号 + 版本**绑死（`resolve_doc`），不再猜标题；三篇编号错配的语料已重解析 |
+| `hit()` 把 "65 billion" 判对 65M、"No TPU" 判对 TPU、T-ED 答 100 万步判对 BERT | 数字按量级归一（带单位只比换算后的值，`65M/65 million/65000000` 等价、`65 billion` 不等价）；命中词落在 `no/not/never` 否定范围内不算命中 |
+| L1 问"最大序列长度"有歧义（4,096 / 23,040 / 32,256 都出现） | 改为 "What is the maximum sequence length that the Longformer model can process?"，与 Longformer-base 的原文设定对应 |
+| 基线给纯 BM25、Agent 用混合检索，差值混入了检索器的贡献 | 基线改用同一个 `retrieve_hybrid(limit=12)`；两组同模型、同提示基调、同判分函数 |
+| 语料与解析自身有缺口（表格未进索引、三篇论文编号错配） | 表格按行入索引 + 唯一表格块；三篇论文重解析（见技术文档 §4.3.4） |
+
+同模型（deepseek-chat）、同检索器、同判分函数，各跑 12 题：
+
+| 组 | 命中 | 平均步数 / 调用 | 平均耗时 |
+|---|---|---|---|
+| 基线（混合检索一次 + 同模型） | **12 / 12** | 1 | 1.7 s |
+| Agent（模型选工具） | **12 / 12** | 2.1（11 题 2 步、1 题 3 步） | 5.0 s |
+
+（同一轮里基线 T1 第一次跑时模型调用偶发异常，被 `except` 吞成空答案、记为 MISS，成为 11/12；重跑 12/12。
+这正说明固定流程一次失败就结束、没有补查与重试，而 Agent 的每一步都可以换检索式重来。）
+
+**结论必须改写：在"型号/数字能在原文直接核对"的单跳事实题上，检索与解析修好之后，固定流程与 Agent 打平（12/12 vs 12/12）。**
+早先 6/12 → 9/12 的差值里有两部分并不是"规划"的功劳：表格没进索引时两边都抓不到 A3/A4；
+L1 的题面歧义、B3 的误判则来自判定函数。**这组数据不能再用来宣传"命中率提升 25%"。**
+
+Agent 剩下的真实差别在三个地方，答辩按这三条讲：
+1. **失败不结束**：单次调用/单次检索出问题时有下一步（换检索式、补查），代价是 2.1 倍步数、约 3 倍耗时；
+2. **可验收**：同一条答案，Agent 带 `claims[].sources`（原文句 + 页码 + bbox）与裁判校验；基线只有一段自由文本、无出处；
+3. **有边界**：没有证据的题走"证据不足"分支而不是硬答（固定流程总会给出一段流畅文本）。
+
+### 语义后端重跑的补记
+
+默认后端 bge-small-en-v1.5 与 `RF_EMBED_BACKEND=lsa` 在这一轮都是 12/12；
+差异只在耗时（平均 5.0 s vs 6.1 s；T1 那题 LSA 要先对全库做 SVD，16.0 s vs 4.1 s）。
+旧补记里"8/12 vs 9–10/12"的差值随表格入索引与判分修正作废——**12 道单跳题已到天花板，测不出后端差异**。
+
+复现：
+
+```bash
+RF_DATA_DIR=data_test ./.venv/Scripts/python.exe scripts/evaluate_agent_value.py --mode baseline --out scripts/.cache/agent_value_v2_baseline.json
+RF_DATA_DIR=data_test ./.venv/Scripts/python.exe scripts/evaluate_agent_value.py --mode agent --out scripts/.cache/agent_value_v2_agent.json
+# LSA 对照：再加 RF_EMBED_BACKEND=lsa
+```

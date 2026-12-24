@@ -394,6 +394,24 @@ def build_structure(doc_id: str):
                 text = block.get('text') or ''
                 if block['kind'] in ('formula', 'figure') or not text.strip():
                     continue
+                row_boxes = block.get('row_bboxes') or []
+                rows_text = text.split('\n')
+                if block['kind'] == 'table' and row_boxes and len(row_boxes) == len(rows_text):
+                    # 按行建 chunk：锚点 = 该行真实 bbox。整表仍是一个 blocks 行（整表 bbox），
+                    # 但证据要能落进行——Table 3 的 base 行（65）与 big 行（213）相差 200pt，
+                    # 共用一个整表框时点哪条引用都高亮整张表，分不清在看哪一行。
+                    for r_index, row_text in enumerate(rows_text):
+                        if not row_text.strip():
+                            continue
+                        for k, start in enumerate(range(0, len(row_text), 1100)):
+                            con.execute(
+                                'INSERT OR REPLACE INTO chunks(id,document_id,page,text,bbox,block_id,section,kind) '
+                                'VALUES (?,?,?,?,?,?,?,?)',
+                                (f'{block_id}#r{r_index}' + (f'-{k}' if k else ''), doc_id,
+                                 block['page'], row_text[start:start + 1100],
+                                 json.dumps(row_boxes[r_index]), block_id,
+                                 block.get('section'), block['kind']))
+                    continue
                 for k, start in enumerate(range(0, len(text), 1100)):
                     con.execute('INSERT OR REPLACE INTO chunks(id,document_id,page,text,bbox,block_id,section,kind) '
                                 'VALUES (?,?,?,?,?,?,?,?)',

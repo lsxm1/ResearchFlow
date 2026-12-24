@@ -29,18 +29,24 @@ from app.db import connect, init_db  # noqa: E402
 # 按"这个领域里绕不开的论文"来选，而不是按引用数随便取 20 篇：
 # 前 5 篇与库里已有的 Attention/BERT/Longformer 有直接引用关系，后面逐步扩到
 # 长上下文、高效注意力、训练技巧三条支线，形成能看出层次的图。
+#
+# 第二列只是**人工简称**（打印进度、API 不可用时的兜底），入库标题一律以 arXiv
+# 官方返回的 title 为准（见 arxiv_titles）。教训：早期把简称直接当 title 传给
+# download_pdf，三个写错的编号没被暴露——简称和 PDF 内容根本不是同一篇论文
+# （1801.10198 是 Generating Wikipedia… 却标成了 ALBERT）。标题必须是下载回来的
+# 事实，不能是手写的期望值。
 CORPUS = [
     ('1706.03762', 'Attention Is All You Need'),
     ('1810.04805', 'BERT: Pre-training of Deep Bidirectional Transformers'),
     ('2004.05150', 'Longformer: The Long-Document Transformer'),
-    ('1801.10198', 'ALBERT: A Lite BERT'),
+    ('1909.11942', 'ALBERT: A Lite BERT'),
     ('1907.11692', 'RoBERTa: A Robustly Optimized BERT Pretraining Approach'),
     ('1910.10683', 'Exploring the Limits of Transfer Learning with T5'),
     ('2005.14165', 'Language Models are Few-Shot Learners'),
     ('2001.04451', 'Reformer: The Efficient Transformer'),
-    ('2002.05202', 'Funnel-Transformer'),
+    ('2006.03236', 'Funnel-Transformer'),
     ('2104.09864', 'RoFormer: Enhanced Transformer with Rotary Position Embedding'),
-    ('2110.07602', 'Fastformer: Additive Attention Can Be All You Need'),
+    ('2108.09084', 'Fastformer: Additive Attention Can Be All You Need'),
     ('2205.14135', 'FlashAttention: Fast and Memory-Efficient Exact Attention'),
     ('2103.00020', 'Learning Transferable Visual Models From Natural Language Supervision'),
     ('2010.11929', 'An Image is Worth 16x16 Words'),
@@ -51,6 +57,23 @@ CORPUS = [
     ('1607.01759', 'Bag of Tricks for Efficient Text Classification'),
     ('2101.03961', 'Switch Transformers'),
 ]
+
+
+def arxiv_titles(client, identifiers):
+    """按 arXiv 编号取官方标题。失败时返回空 dict，调用方退回人工简称。"""
+    out = {}
+    try:
+        entries = arxiv.fetch_entries(client, {'id_list': ','.join(identifiers),
+                                               'max_results': len(identifiers)})
+    except Exception:  # noqa: BLE001 - API 抖动不该让整批导入失败，但标题会退回简称
+        return out
+    for entry in entries:
+        ident = entry.findtext(f'{arxiv.ATOM}id', '').rsplit('/', 1)[-1]
+        base = ident.split('v')[0]
+        title = ' '.join(entry.findtext(f'{arxiv.ATOM}title', '').split())
+        if base and title:
+            out[base] = title
+    return out
 
 
 def existing_ids():
@@ -76,8 +99,10 @@ def main():
 
     ok, failed = [], []
     with httpx.Client(timeout=120, verify=VERIFY, follow_redirects=True) as client:
-        for index, (ident, title) in enumerate(plan, 1):
-            print(f'[{index}/{len(plan)}] {ident} {title[:40]}', flush=True)
+        official = arxiv_titles(client, [ident for ident, _ in plan])
+        for index, (ident, alias) in enumerate(plan, 1):
+            title = official.get(ident) or alias
+            print(f'[{index}/{len(plan)}] {ident} {title[:44]}', flush=True)
             try:
                 doc_id = arxiv.download_pdf(client, ident, title=title)
                 row = wait_for_document(doc_id)

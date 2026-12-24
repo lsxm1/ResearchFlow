@@ -76,12 +76,24 @@ def fetch_for(records, refresh=False):
 
 
 def spearman(a, b):
-    """秩相关。样本小、不假设线性，用它比 Pearson 稳。"""
+    """秩相关。样本小、不假设线性，用它比 Pearson 稳。
+
+    并列值必须取**平均秩**：旧实现按排序位置给并列值发不同名次（1 和 2），
+    谁排前面取决于输入顺序——两个相同的入度交换一下位置，系数就会变。
+    外部评审构造的 [0,0,2,3] vs [1,2,3,4]/[2,1,3,4] 从 1.0 变成 0.8 就是这么来的。
+    """
     def ranks(values):
         order = sorted(range(len(values)), key=lambda i: values[i])
         out = [0.0] * len(values)
-        for position, index in enumerate(order):
-            out[index] = position + 1
+        start = 0
+        while start < len(order):
+            end = start
+            while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
+                end += 1
+            average = (start + end) / 2 + 1
+            for position in range(start, end + 1):
+                out[order[position]] = average
+            start = end + 1
         return out
     ra, rb = ranks(a), ranks(b)
     n = len(a)

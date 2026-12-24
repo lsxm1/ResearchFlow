@@ -300,19 +300,31 @@ def execute(task_id: str):
                 # 结论统一成 claims 结构，前端不用改。
                 # 引用取裁判裁决后的 refs——不是 steps[-1].args 里的原始 args：
                 # 裁判可能补过或换过引用，轨迹与结论必须是同一份。
+                #
+                # 一条答案只挂一条 claim，多个引用收进 `sources`。
+                # 旧写法按 ref 逐条挂整段 run.answer：BERT 那道题两条引文，
+                # 前端就显示两遍一模一样的答案（外部评审点名的重复展示）。
                 refs = [str(r).strip().upper() for r in (run.refs or [])]
                 by_ref = {f'P{i}': e for i, e in enumerate(run.evidence, 1)}
-                claims = []
+                sources, seen_refs = [], set()
                 for ref in refs:
+                    if ref in seen_refs:
+                        continue
+                    seen_refs.add(ref)
                     source = by_ref.get(ref) or {}
-                    claims.append({'text': run.answer, 'quote': source.get('text', ''),
-                                   'source_id': source.get('id', ''), 'verified': not run.unverified})
-                if not claims:
+                    if source.get('id'):
+                        sources.append({'source_id': source.get('id', ''),
+                                        'quote': source.get('text', '')})
+                if sources:
+                    claims = [{'text': run.answer, 'quote': sources[0]['quote'],
+                               'source_id': sources[0]['source_id'],
+                               'verified': not run.unverified, 'sources': sources}]
+                else:
                     # 没有引用就不挂出处。这里原本写 `refs or ['P1']`，
                     # 等于给结论硬绑一条可能无关的原文——比错误引用更糟，
                     # 因为界面上看不出来它是编的。
                     claims = [{'text': run.answer, 'quote': '', 'source_id': '',
-                               'verified': False}]
+                               'verified': False, 'sources': []}]
             elif run.status == 'no_answer':
                 mode = 'agent_no_answer'
                 warnings.append(run.limitation or '在已检查的材料里未找到。')

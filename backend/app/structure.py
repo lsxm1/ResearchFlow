@@ -428,8 +428,32 @@ def extract_tables(page, blocks, text_lines):
         if len(rows) < 2 or len(rows[0]) < 2:
             continue
         html = _table_html(rows)
-        tables.append({'bbox': bbox, 'rows': rows, 'html': html})
+        tables.append({'bbox': [round(v, 1) for v in bbox], 'rows': rows, 'html': html,
+                       'row_bboxes': _row_bboxes(table, len(rows))})
     return tables
+
+
+def _row_bboxes(table, count):
+    """每行单元格的真实 y 范围（与 rows[1:] 对齐，表头行不要）。
+
+    给检索锚点用：整表只有一个块、一个 bbox，但 chunk 可以按行切开，
+    每行带自己的 bbox —— 问"base 参数量"时高亮落在 base 那一行，
+    而不是整张表（Table 3 的 base 行与 big 行相差 200pt）。
+    取不到（PyMuPDF 行为变化）就返回 []，调用方退回整表 bbox。
+    """
+    try:
+        layout = list(table.rows)
+    except Exception:  # noqa: BLE001
+        return []
+    if len(layout) != count:
+        return []
+    out = []
+    for row in layout[1:]:
+        box = getattr(row, 'bbox', None)
+        if box is None or len(box) != 4:
+            return []
+        out.append([round(v, 1) for v in box])
+    return out
 
 
 def _table_html(rows):
@@ -501,10 +525,40 @@ def build_blocks(page, page_index, base_size, reference_started=False, textpage=
     reference_page = ocr and sum(
         1 for raw in raw_blocks if _REF_ENTRY_OCR.match(_OCR_LEAD.sub('', raw['text'].strip()))) >= 3
 
+    # 表格覆盖：一张表只产出一个表格块，bbox 用整表真实表框。
+    # 旧实现把整表 html 复制给每个与表框重叠的文本块、坐标各留各的：Table 3 被
+    # 拆成 4 个内容相同的 table 块，只有一个覆盖 "65"——检索命中的若是别的块，
+    # 高亮就落到 big 那行（线上 65M 的引用坐标 y=315..383 已复现）。同一段表文
+    # 重复入索引还会让表格得分虚高。
+    owner = {}
+    for index, block in enumerate(raw_blocks):
+        hit, best = None, .5
+        for t_index, table in enumerate(tables):
+            overlap = _overlap(block['bbox'], table['bbox'])
+            if overlap > best:
+                hit, best = t_index, overlap
+        if hit is not None:
+            owner[index] = hit
+
     result = []
-    seq = 0
-    for block in raw_blocks:
-        seq += 1
+    emitted = set()
+    for index, block in enumerate(raw_blocks):
+        if index in owner:
+            table_index = owner[index]
+            if table_index in emitted:
+                continue
+            emitted.add(table_index)
+            table = tables[table_index]
+            result.append({
+                'page': page_index + 1, 'seq': 0, 'kind': KIND_TABLE,
+                'text': None, 'html': table['html'], 'latex': None,
+                'level': None, 'section': None, 'path': [],
+                'column': block['column'], 'bbox': list(table['bbox']),
+                'row_bboxes': table.get('row_bboxes') or [],
+                'font_size': 0.0, 'is_bold': False, 'ocr': ocr,
+                'ref_markers': [], 'ref_target': None,
+            })
+            continue
         text = block['text']
         if REF_HEADING.match(text.strip()):
             reference_started = True
@@ -520,17 +574,9 @@ def build_blocks(page, page_index, base_size, reference_started=False, textpage=
             # （assign_tree 靠 "1" 这个编号定深度），带着噪声就匹配不上编号，
             # 整节的 section 会退成一个用标题小写拼出来的假编号。
             text = _OCR_LEAD.sub('', text.strip())
-        # 表格覆盖：把与表格 bbox 高度重叠的块标成 table
-        for table in tables:
-            overlap = _overlap(block['bbox'], table['bbox'])
-            if overlap > .5:
-                kind = KIND_TABLE
-                text = ''
-                block['html'] = table['html']
-                break
         item = {
-            'page': page_index + 1, 'seq': seq, 'kind': kind, 'text': text or None,
-            'html': block.get('html'), 'latex': text if kind == KIND_FORMULA else None,
+            'page': page_index + 1, 'seq': 0, 'kind': kind, 'text': text or None,
+            'html': None, 'latex': text if kind == KIND_FORMULA else None,
             'level': None, 'section': None, 'path': [], 'column': block['column'],
             'bbox': [round(v, 1) for v in block['bbox']],
             'font_size': round(block['size'], 1), 'is_bold': block['bold'],
@@ -539,6 +585,8 @@ def build_blocks(page, page_index, base_size, reference_started=False, textpage=
             'ref_target': _ref_number(text, ocr) if kind == KIND_REFERENCE else None,
         }
         result.append(item)
+    for seq, item in enumerate(result, 1):
+        item['seq'] = seq
     if ocr and page_index == 0 and not any(b['kind'] == KIND_TITLE for b in result):
         # 扫描件拿不到"字号显著大于正文"这个判据，主标题只能按位置找：
         # 首个位于页面上半部、长度像标题、含正常英文词的块。

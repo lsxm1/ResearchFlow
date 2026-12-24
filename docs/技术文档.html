@@ -60,14 +60,14 @@ figcaption em { font-style: normal; }
 </tr>
 <tr>
 <td><strong>文档版本</strong></td>
-<td>v1.1（2026-12-22；v1.0 为 2026-12-05）</td>
+<td>v1.2（2026-12-24；v1.1 为 2026-12-22，v1.0 为 2026-12-05）</td>
 </tr>
 </tbody>
 </table>
 <blockquote>
-<p><strong>v1.1 相对 v1.0 的修订</strong>：补入语义向量后端（bge-small-en-v1.5 ONNX，LSA 回退）、表格检索三处修复、
-图注与图块配对、并发写修复（<code>connect()</code> 层 RLock）、CI 的 Docker 构建与冒烟，以及 6 张界面截图；
-同步刷新测试数（313）、Future Work 全库统计与第八章「已知边界」。文中数字均来自 12-21～12-22 实测，脚本见附录。</p>
+<p><strong>v1.2 相对 v1.1 的修订</strong>：按外部评审整改五处——三篇论文编号错配修复、表格块唯一化 + 按行入索引、
+模型判断参数张冠李戴的裁判（base/large、steps/epochs 对调）、Future Work 假阳性收紧、Agent 对照实验公平化重跑；
+同步刷新全部实测数字（测试数、图谱 20 节点 69 边、ρ、v1/v7 差异、图注配对、Future Work 四态）。</p>
 </blockquote>
 <hr>
 <h2 id="_1">一、项目概述</h2>
@@ -123,7 +123,7 @@ figcaption em { font-style: normal; }
 <li><strong>AI 辅助</strong>：Claude / Codex 参与代码实现与重构；豆包（Doubao）作为独立评审对项目做了三轮外部评价，其中指出的"numpy 未写入依赖""document_id 静默兜底""公开仓库停在旧版本"等问题经核实后均已修复。</li>
 <li><strong>样本数据</strong>：使用 arXiv 公开论文，来源与许可见 <code>THIRD_PARTY.md</code>。</li>
 </ul>
-<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（313 项回归、11/11 用例、ρ=0.454 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
+<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（323 项回归、11/11 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
 <hr>
 <h2 id="_2">二、需求分析</h2>
 <h3 id="21">2.1 官方六大功能模块与我们对应实现</h3>
@@ -159,7 +159,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>五、图谱挖掘与综述生成</td>
 <td>20 篇引用拓扑可视化；图论算法挖基石与边缘；领域简述；Future Work 去重 + 时间线排除</td>
-<td>全部实现；22 篇实测 20 节点 64 边</td>
+<td>全部实现；22 篇实测 20 节点 69 边</td>
 </tr>
 <tr>
 <td>六、写作辅助与可视化</td>
@@ -189,7 +189,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>3.1 两版逐句差异</td>
 <td>substantive &gt; 0 且有明细</td>
-<td>112 处实质修订，57 增 30 删，48 条明细</td>
+<td>115 处实质修订（改写 26 / 新增 58 / 删除 31），49 条明细</td>
 <td>PASS</td>
 </tr>
 <tr>
@@ -225,7 +225,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>3.3 图谱与基石判定</td>
 <td>节点 ≥3 且基石有理由</td>
-<td>20 节点 64 边 8 基石</td>
+<td>20 节点 69 边 7 基石</td>
 <td>PASS</td>
 </tr>
 <tr>
@@ -367,7 +367,7 @@ figcaption em { font-style: normal; }
 <li>代码属于可信部分，负责执行工具、检索原文、核验结论、决定是否输出。</li>
 </ul>
 <p>这条界线决定了模块划分：<code>loop.py</code> 里没有任何"判断答案对不对"的逻辑，那是 <code>guardrails.py</code> 的事；<code>guardrails.py</code> 里没有任何"下一步做什么"的逻辑，那是模型的事。两者通过结构化的证据对象通信。</p>
-<p><strong>这样做的好处</strong>：可以单独测裁判。313 项回归里有一半是"给定证据和结论，裁判应该放行/拦截"的用例，不依赖模型，跑一次约 30 秒。</p>
+<p><strong>这样做的好处</strong>：可以单独测裁判。323 项回归里有一半是"给定证据和结论，裁判应该放行/拦截"的用例，不依赖模型，跑一次约 30 秒。</p>
 <h3 id="34">3.4 关键数据结构</h3>
 <p>四个核心结构（详见 <code>docs/契约.md</code>）：</p>
 <table>
@@ -488,30 +488,36 @@ figcaption em { font-style: normal; }
 <p>好处是对量纲不敏感、对某一路的异常高分鲁棒。代价是丢掉了"差距有多大"的信息。</p>
 <p><code>DENSE_WEIGHT=0.45</code> 是实测调出来的，不是拍的。注释里写明了调参依据：稠密通道会把词面已经命中的段落挤下去，权重再高就会伤害精确匹配。</p>
 <h4 id="423">4.2.3 语义后端换上去之后，命中率变了吗</h4>
-<p><strong>没有观察到提升，如实记录。</strong></p>
-<p>同一份 12 道事实题、同一套判定函数重跑（<code>docs/实验_Agent价值对照.md</code> 补记）：</p>
+<p><strong>12-24 复核轮：两组都到天花板（各 12/12），这组题已经区分不出后端。</strong> 复核轮把题目按 arXiv 编号绑定、
+判定补上量级换算与否定词、基线改用同一个混合检索（详见实验文档），同一份 12 道事实题重跑：</p>
 <table>
 <thead>
 <tr>
 <th>稠密后端</th>
 <th>Agent 命中</th>
+<th>平均步数</th>
+<th>平均耗时</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>LSA（12-05 与 12-22 重跑）</td>
-<td>10/12、9/12</td>
+<td>bge-small-en-v1.5（默认）</td>
+<td>12/12</td>
+<td>2.1</td>
+<td>5.0 s</td>
 </tr>
 <tr>
-<td>bge-small（12-22 两轮）</td>
-<td>8/12、8/12</td>
+<td>LSA（<code>RF_EMBED_BACKEND=lsa</code>）</td>
+<td>12/12</td>
+<td>2.1</td>
+<td>6.1 s</td>
 </tr>
 </tbody>
 </table>
-<p>差 1–2 题，样本只有 12 题，不能归因于后端好坏。抽查失败题 L1（Longformer 最大序列长度）：Top-6 证据在
-两种后端下高度重合，都含 <code>4,096</code> 所在段落，失败在<strong>模型引用的段落不含该数字</strong>，被裁判按规则拦截——
-是引用选择与校验，不是召回；B4 在 LSA 那一轮同样 MISS，这道题本身在抖。
-所以：语义后端保留为默认可用的能力，但本文档不据此宣称"命中率提升"。</p>
+<p>两组唯一差异在耗时：LSA 要先对全库做一次 SVD，T1（T5，67 页）一题就 16.0 s，语义后端 4.1 s。
+早先（12-05 / 12-22）"bge-small 8/12 vs LSA 9–10/12"的差值，主因是表格尚未按行入索引、
+裁判与题面有歧义，<strong>不能当作后端差异的结论，已作废</strong>。现在的诚实说法是：12 道题的区分度已被耗尽，
+语义后端保留为默认可用的能力，命中率收益"测不出来"（不是"证明没有"）。</p>
 <h4 id="424">4.2.4 检索质量的一个限制</h4>
 <p>我们<strong>没有做 Recall@k / nDCG 这类检索指标评测</strong>。现有的是端到端用例（11/11）和图谱外部效度（ρ≈0.45）。</p>
 <p>这意味着"混合检索比单路 BM25 好多少""语义后端比 LSA 好多少"这两个问题，本文档都给不出量化答案。这是已知缺口，写在第八章。</p>
@@ -575,10 +581,19 @@ figcaption em { font-style: normal; }
    新增 <code>table_plain_text(raw_html)</code> 从 HTML 序列化出文本；Table 3 的 4 个表格块从 0 字变成 590 字。</li>
 <li><strong>多列表格被压成 3 列</strong>：PyMuPDF 把 13 列压成 3 列后，表头与数值错位。改为表头与单元格按位置配对
    （<code>_pair_column</code>），还原出 <code>params=65</code>；单位 <code>×10^6</code> 保留，并写出换算（<code>即 65000000</code>）。</li>
-<li><strong>数字型问题没有给表格加权</strong>：<code>prefer_kinds</code> 参数一直存在，却从无调用方传值。现在对数量型问题
-   （"how many / 多少 / 参数量"）默认把表格块加权 1.35。同一个问题，表格块排名从第 10 位升到第 2 位。</li>
+<li>
+<p><strong>数字型问题没有给表格加权</strong>：<code>prefer_kinds</code> 参数一直存在，却从无调用方传值。现在对数量型问题
+   （"how many / 多少 / 参数量"）默认把表格块加权 1.35。同一个问题，表格块排名从第 10 位升到第 2 位。</p>
+</li>
+<li>
+<p><strong>表格块重复索引、高亮坐标错位</strong>（外部评审反例）：旧实现把整张表的 HTML 复制给多个重叠块、
+   还保留子块坐标——旧库 284 个表格块去重后只有 77 个不同 HTML，点「原文高亮」框住的是表的下半截
+   （p9 的 <code>65</code> 实际 y≈155–165，返回的框从 y≈315 开始）。现在 <code>extract_tables</code> 每张表只产出一个结构块，
+   带行/列 bbox（<code>rows</code> / <code>row_bboxes</code>）；建索引按<strong>行</strong>切 chunk（<code>{block_id}#r{k}</code>，bbox 取该行）。
+   重建后：<strong>89 个表格块、0 组重复、186 条行级 table chunk</strong>；全库 6183 个块 / 6421 条 chunk。
+   p9 Table 3 的 <code>65</code> 与 <code>213</code> 落在不同行 bbox，高亮不再错位。新增 <code>tests/test_tables.py</code> 守卫。</p>
+</li>
 </ol>
-<p>全库重建后：<strong>284 个表格块</strong>（其中 14 个仍无文本）、<strong>474 条 table chunk</strong> 进入索引。</p>
 <h4 id="435">4.3.5 图注与图块配对</h4>
 <p>"可解析……图表"不只要求图能定位。图块与图注（<code>caption</code>）分开抽取时，二者在库里没有关联，
 读者看到图注还得自己找图。<code>intext.pair_figures_captions()</code> 用版式约束做同页配对：</p>
@@ -588,7 +603,7 @@ figcaption em { font-style: normal; }
 <li>多个候选时取垂直间隙最小者（一份图注只给最近的图，一个图只取一份图注）。</li>
 </ul>
 <p>配对是双向的：图块带 <code>caption</code> 字段，图注块带 <code>figure_id</code>，结构阅读视图里点图注的「看图 ↑」
-跳到图块、点图块下的图注跳到图注。真实库 149 个图块中配对 <strong>46</strong> 个；其余 103 个未配上的
+跳到图块、点图块下的图注跳到图注。真实库 133 个图块中配对 <strong>35</strong> 个；其余 98 个未配上的
 （图注不在同页、图本无文字题注、或题注不以 <code>Figure/Fig.</code> 开头）宁可留空，不就近乱配。
 新增 8 个单测守卫"一份图注只配最近的一张图"。</p>
 <h3 id="44">4.4 证据核验：裁判怎么工作</h3>
@@ -630,6 +645,14 @@ figcaption em { font-style: normal; }
 <h4 id="443-document_id">4.4.3 document_id 不能静默兜底</h4>
 <p>早期实现里，模型传错 <code>document_id</code>（把证据编号 P1 或论文序号 D1 传进来）时，代码会退回第一篇。这在单篇场景下无害，但多篇场景下<strong>会拿别的论文作答</strong>——而裁判只校验"数字出现在引用段落里"，不校验"这段是不是被问的那篇"，于是错误的答案能通过校验。</p>
 <p>现在：多篇场景下归一不了就返回空，由调用方降级提示模型重试；只有一篇时保留兜底（不可能拿错）。</p>
+<h4 id="444">4.4.4 归属校验：数字对了，但接错了对象</h4>
+<p>外部评审的反例：证据里同时有 <code>base 65M / big 213M</code> 与 <code>base 100K steps / big 300K steps</code>，模型把
+"base 的参数是 213M"或"base 训练了 30 万步"照样混过数字校验——<strong>数字都在原文里，只是归属被对调了</strong>。</p>
+<p><code>loop.py</code> 的 <code>attribution_conflict</code> 在 critic 节点做最后一道检查：
+- 先按分句切开结论，找"这个数字属于谁"的归属词（base / big / large / small、步骤数 vs epoch 数）；
+- 同一结论里出现的两个变体标签，若与其在证据中的绑定关系相反（base↔large 对调、steps↔epochs 对调），判冲突并打回；
+- 证据里本来就存在两套数字时不硬判"错"，只要求结论的归属与至少一段证据一致。</p>
+<p>新增 <code>AttributionTest</code> 覆盖"对调必须拦、正确放行、单变体不误杀"。</p>
 <h3 id="45-prompt-guardrails">4.5 Prompt 与 Guardrails</h3>
 <h4 id="451-prompt">4.5.1 Prompt 版本库</h4>
 <p><code>prompts.py</code> 里每条规则都记录加入时间与原因。例如"不要用常识补全"这条，注释写的是实测发现模型会在检索为空时用训练记忆编造硬件配置。</p>
@@ -691,15 +714,15 @@ HEAD 与每条规则的原因。</p>
 <tbody>
 <tr>
 <td>旧版单元</td>
-<td>238</td>
+<td>244</td>
 </tr>
 <tr>
 <td>新版单元</td>
-<td>265</td>
+<td>271</td>
 </tr>
 <tr>
 <td>未变</td>
-<td>183</td>
+<td>187</td>
 </tr>
 <tr>
 <td>仅编号移位</td>
@@ -707,15 +730,7 @@ HEAD 与每条规则的原因。</p>
 </tr>
 <tr>
 <td><strong>实质性改写</strong></td>
-<td><strong>112</strong></td>
-</tr>
-<tr>
-<td>新增</td>
-<td>57</td>
-</tr>
-<tr>
-<td>删除</td>
-<td>30</td>
+<td><strong>115</strong>（改写 26 / 新增 58 / 删除 31）</td>
 </tr>
 </tbody>
 </table>
@@ -740,7 +755,7 @@ HEAD 与每条规则的原因。</p>
 <blockquote>
 <p>PageRank 0.224 与被引次数 15 同时排进前 7 名，两项独立指标都靠前，是这个方向绕不开的文献。</p>
 </blockquote>
-<p>理由见第 7.1 节的实验：PageRank 与入度的外部效度几乎相同（ρ 0.454 vs 0.457），而介数噪声过大（0.301）。所以"基石"用前两者互证，介数只用于识别 <code>bridge</code> 角色（图结构角色，不是重要性排名）。</p>
+<p>理由见第 7.1 节的实验：PageRank 与入度的外部效度接近（ρ 0.543 vs 0.557），而介数明显偏弱（0.388）。所以"基石"用前两者互证，介数只用于识别 <code>bridge</code> 角色（图结构角色，不是重要性排名）。</p>
 <p>规模小时（<code>MIN_FOR_PATH</code> 以下）不计算介数与接近度——20 个节点的小图上，介数极度依赖某条具体边是否存在。</p>
 <figure><img alt="图 5 引用图谱与核心文献筛选" src="C5_图谱节点详情.png"><figcaption><em>图 5　20 节点图谱与基石表：基石行带虚线外圈，表内同时给出 PageRank、被引、介数与判据，点节点可看理由。</em></figcaption></figure>
 <h4 id="532-future-work">5.3.2 Future Work 去重与"是否已解决"</h4>
@@ -784,9 +799,15 @@ HEAD 与每条规则的原因。</p>
 <li><strong>模型只选候选编号</strong>，页码与原文由本地提供——模型不能自己编出处；</li>
 <li><strong>查库落库，同一问题不重复问</strong>——防抖动；断网自动退回词面判据。</li>
 </ol>
-<p>全库实测（22 篇、<code>scripts/check_future_work.py</code> 对账）：原文自述方向 48 条，去重后 <strong>40 条 idea</strong>；
-判定为 <strong>11 solved / 1 partial / 0 open / 28 unchecked</strong>。unchecked 占多数是诚实的：多数方向在库里
-找不到更晚的论文（"无证据不判"），而不是被词面规则草率判成未解决。其中 2 条是模型复核确认（模型只选候选编号）。</p>
+<p><strong>12-24 收紧（外部评审反例）</strong>：原规则放过了 ViT→CLIP 的假阳性（共享词只有 2019/2020/2020b，或模型把
+CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的发布声明当成开放问题。现在：
+- 引用编号/年份不进信息词；共享实词门槛 2→3 <strong>且必须共享短语</strong>；点名了模型/系统的方向，证据句必须也提到它；
+- 候选池排除"带 <code>et al.</code> 又不带第一人称"的综述引用句；模型复核要求返回 <code>confidence</code>，<strong>只采信 <code>high</code></strong>，
+  且提示写明"只认该论文自己做的工作，同主题相关工作不算"；发布声明句（<code>we release / publicly available</code>）两边都排除。</p>
+<p>全库实测（22 篇，12-24 重算）：原文自述方向 <strong>50 条</strong>，去重后 <strong>40 条 idea</strong>（合并 10 条）；
+判定为 <strong>0 solved / 0 partial / 0 open / 40 unchecked</strong>——收紧后模型复核跑了 12 次（预算封顶），没有一条达到
+"明确回应"的采信门槛，原判 11 条 solved 的经复核全是假阳性。unchecked 占满不是机制失效：机制是否工作
+由受控用例 <code>scripts/demo_future_work.py</code> 验证（2019 年提出句 + 2020 年后继论文的明确成果句 → 判 solved 并贴出证据句）。</p>
 <figure><img alt="图 6 Future Work 四态" src="未来工作判定.png"><figcaption><em>图 6　Future Work 条目：每条给状态标签、原文摘录与「原文第 N 页」锚点；无后继时明写"无从对照，不判"。</em></figcaption></figure>
 <h3 id="54">5.4 跨文献对比</h3>
 <h4 id="541">5.4.1 字段化的表，而不是一段话</h4>
@@ -811,7 +832,7 @@ HEAD 与每条规则的原因。</p>
 <hr>
 <h2 id="_5">六、测试与部署</h2>
 <h3 id="61">6.1 测试策略</h3>
-<p><strong>313 项回归，约 30 秒跑完。</strong> 组织原则：</p>
+<p><strong>323 项回归，约 40 秒跑完。</strong> 组织原则：</p>
 <table>
 <thead>
 <tr>
@@ -912,7 +933,7 @@ HEAD 与每条规则的原因。</p>
 </tr>
 <tr>
 <td>CI</td>
-<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 313 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
+<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 323 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
 </tr>
 <tr>
 <td>容器</td>
@@ -920,7 +941,7 @@ HEAD 与每条规则的原因。</p>
 </tr>
 <tr>
 <td>干净环境验证</td>
-<td>按 lock 重建 venv，313 项全过，与开发环境结果一致</td>
+<td>按 lock 重建 venv，323 项全过，与开发环境结果一致</td>
 </tr>
 <tr>
 <td>一键验收</td>
@@ -943,11 +964,11 @@ HEAD 与每条规则的原因。</p>
 </tr>
 <tr>
 <td>22 篇文献图谱</td>
-<td>20 节点 64 边，实时计算无卡顿</td>
+<td>20 节点 69 边，实时计算无卡顿</td>
 </tr>
 <tr>
 <td>后端回归</td>
-<td>313 项 / 约 30 秒</td>
+<td>323 项 / 约 40 秒</td>
 </tr>
 <tr>
 <td>前端构建</td>
@@ -978,7 +999,7 @@ HEAD 与每条规则的原因。</p>
 <p>用 RRF 而非加权求和，理由是两路分数不可比（BM25 无上界、余弦在 [0,1]），加权求和等于让量纲大的那路主导。<code>DENSE_WEIGHT=0.45</code> 由实测确定，注释记录了调参依据。</p>
 <p><strong>（4）图谱指标的外部效度检验</strong></p>
 <p>不只说"我们用 PageRank 找基石"，而是进一步验证：库内指标与 OpenAlex 全局被引的秩相关是多少。</p>
-<p>结果（20 样本）：入度 ρ=0.457、PageRank ρ=0.454、介数 ρ=0.301。</p>
+<p>结果（20 样本，12-24 用并列平均秩重算）：入度 ρ=0.557、PageRank ρ=0.543、介数 ρ=0.388。</p>
 <p><strong>这个实验部分否定了我们自己的设计</strong>——PageRank 相对入度没有优势。因此"基石"判定改用两者互证，介数只用于识别桥接角色。实验文档见 <code>docs/实验_图谱指标外部效度.md</code>。</p>
 <p>主动报告对自身设计不利的结果，比只报告有利结果更能说明方法论是诚实的。</p>
 <p><strong>（5）Future Work 判定的三道防幻觉限制</strong></p>
@@ -1005,10 +1026,10 @@ HEAD 与每条规则的原因。</p>
 <h3 id="81">8.1 已完成</h3>
 <ul>
 <li>六大功能模块全覆盖，官方测试用例 11/11 通过（1 项 SKIP 已如实标注）</li>
-<li>313 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
+<li>323 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
 <li>在线演示可用，Agent 模式端到端跑通；Docker 镜像在 CI 内实际构建并起容器通过冒烟</li>
-<li>图谱在 22 篇规模下成型：20 节点、64 边、8 基石</li>
-<li>四份可复核的实验：图谱指标外部效度（ρ 0.457/0.454/0.301）、Agent 价值对照（基线 6/12 vs Agent 9→10/12）、
+<li>图谱在 22 篇规模下成型：20 节点、69 边、7 基石</li>
+<li>四份可复核的实验：图谱指标外部效度（ρ 0.557/0.543/0.388）、Agent 价值对照（公平化重跑：基线 12/12 vs Agent 12/12，步数 1 vs 2.1、耗时 1.7s vs 5.0s）、
   定位成本（12 题需逐页确认 76 页 vs 系统 1 个锚点页）、表格检索三处修复前后的对照</li>
 <li>并发写库偶发已根治（<code>connect()</code> 层 RLock，失败用例 60/60 通过）</li>
 <li>一份可核对的 Prompt 审计记录（9 处调用点、19 条规则逐条溯源）</li>
@@ -1030,9 +1051,14 @@ HEAD 与每条规则的原因。</p>
 <td>有意收权：预算是可解释性的前提，但不否认这压低了"自主性"的得分上限</td>
 </tr>
 <tr>
-<td><strong>语义后端未带来命中率提升</strong></td>
-<td>bge-small 与 LSA 在 12 题上 8/12 vs 9–10/12；失败在引用选择与裁判拦截，不在召回</td>
-<td>样本只有 12 题，无法归因；语义后端保留为默认能力但不宣称收益</td>
+<td><strong>语义后端命中率收益测不出</strong></td>
+<td>12-24 复核轮 bge-small 与 LSA 都是 12/12（题目已到天花板）；旧轮 8/12 vs 9–10/12 的差值随表格入索引与判分修正作废</td>
+<td>12 道单跳事实题区分度耗尽；语义后端保留为默认能力但不宣称收益</td>
+</tr>
+<tr>
+<td><strong>单跳事实题上 Agent 命中率与固定流程持平</strong></td>
+<td>公平化重跑（同检索器、同模型、修好题面与判分）：基线 12/12 vs Agent 12/12；Agent 平均 2.1 步 / 5.0 s，基线 1 次调用 / 1.7 s</td>
+<td>这类题的瓶颈在检索与解析，不在"要不要多走一步"；Agent 的收益要靠在多跳题、拒答题上另行度量</td>
 </tr>
 <tr>
 <td><strong>公式未结构化</strong></td>
@@ -1106,9 +1132,9 @@ python scripts/prepare_deploy.py --with-env
 <p>相关文档：</p>
 <ul>
 <li><code>docs/Prompt审计记录.md</code> — 9 处模型调用点、19 条规则逐条溯源、护栏与测试证据</li>
-<li><code>docs/实验_Agent价值对照.md</code> — 12 题基线 6/12 vs Agent 9→10/12，以及语义后端重跑补记</li>
+<li><code>docs/实验_Agent价值对照.md</code> — 12-24 复核轮（基线 12/12 vs Agent 12/12）与两轮语义后端对照</li>
 <li><code>docs/实验_定位成本与耗时.md</code> — 76 页逐页确认 vs 1 个锚点页，含口径与局限</li>
-<li><code>docs/实验_图谱指标外部效度.md</code> — ρ 0.457 / 0.454 / 0.301 的完整数据与局限</li>
+<li><code>docs/实验_图谱指标外部效度.md</code> — ρ 0.557 / 0.543 / 0.388 的完整数据与局限</li>
 <li><code>docs/评估_公式LaTeX还原未做.md</code> — 为什么不做公式还原、试过什么</li>
 <li><code>docs/官方用例回归报告.md</code> — 3.1/3.2/3.3 逐条实测</li>
 <li><code>docs/契约.md</code> — 四个核心数据结构</li>

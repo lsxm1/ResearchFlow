@@ -280,7 +280,7 @@ NUMBER = re.compile(
     # 否则 '0.9' 会被切成 '0' 加 '.9'，孤立 0 会让正确答案被判编造。
     # 汉字必须在允许集合里：中文答案写 "100,000步"、"8块GPU"，
     # 数字后面直接接字，否则整个数都抽不出来（实测把正确答案判成无证据）。
-    r'(?:\s?(%|k|m|b|billion|million|thousand|万|亿)|(?=\s|$|[-–—,;:)\]）】，。；：、]|[\u4e00-\u9fff]|=))', re.I)
+    r'(?:\s?(%|k|m|b|billion|million|thousand|万|亿)|(?=\s|$|[-–—,;:)\]）】，。；：、（【]|[\u4e00-\u9fff]|=))', re.I)
 
 # 下标不是数值：β1、β2、P100 里的数字说的是"哪个"，不是"多少"。
 # 不排除会把 'β1 = 0.9' 拆出孤立的 '1'，让正确答案因"1 不在原文"被判编造（实测）。
@@ -335,6 +335,94 @@ def numbers_in(text: str) -> set[str]:
         if re.search(rf'\b{word}\b', text, re.I):
             out.add(str(int(word_value)))
     return out
+
+
+# ---------------------------------------------------------------------------
+# 归属核验：数字在原文里 ≠ 这个数字在原文里说的是你说的那个对象。
+#
+# 外部评审直接调用裁判构造的三组反例（旧实现全部放行）：
+#   1. 证据同时有 "BERT-base has 110M parameters. BERT-large has 340M parameters."
+#      答案写 "BERT-base has 340M parameters." —— 两个数字都在原文里，归属错了；
+#   2. 两段证据分别是 base=110M、large=340M，答案把两者对调 —— 同样放行；
+#   3. 原文 "1,000,000 steps" 写成 "1,000,000 epochs" —— 只比了数字，没比指标。
+#
+# 判据只在"原文明确把该数值绑定到别的指标/别的变体"时拒绝；原文没写变体或
+# 指标时不拦（宁可漏，不误杀正确回答）。词表只收高频、无歧义的几类。
+# ---------------------------------------------------------------------------
+_METRIC_PATTERNS = (
+    ('params', re.compile(r'\b(?:parameters?|params?)\b', re.I)),
+    ('steps', re.compile(r'\b(?:steps?|iterations?|updates?)\b', re.I)),
+    ('epochs', re.compile(r'\bepochs?\b', re.I)),
+    ('layers', re.compile(r'\blayers?\b', re.I)),
+    ('heads', re.compile(r'\bheads?\b', re.I)),
+    ('tokens', re.compile(r'\btokens?\b', re.I)),
+)
+_VARIANT_WORDS = ('base|large|big|small|medium|tiny|mini|micro|xlarge|xxlarge|xl|xxl')
+_HYPHEN_VARIANT = re.compile(rf'\b[a-z][a-z0-9]*(?:-(?:{_VARIANT_WORDS}))\b', re.I)
+_QUALIFIED_VARIANT = re.compile(
+    rf'\b(?:{_VARIANT_WORDS})\s+(?:models?|variants?|versions?|architectures?|sizes?)\b', re.I)
+_TABLE_VARIANT = re.compile(rf'(?:^|\n|\|)\s*(?:{_VARIANT_WORDS})\b(?=\s*(?:\||:|,|=))', re.I)
+
+# 分句：句末标点 / 逗号 / 并列连词。归属是"这一句里这个数字跟着谁"，句子太粗会
+# 把 "base 110M, large 340M" 看成同一个主语（那正是要抓的对调反例）。
+# 逗号后紧跟三位数字是千分位（1,000,000），不能当分句符——切开的半个数字
+# 会让 "1,000,000 epochs" 变成 "000 epochs"，指标冲突检测直接失效（实测踩过）。
+_CLAUSE_SPLIT = re.compile(
+    r'(?<=[.;!?。；！？\n])\s+|\n+|[,，]\s*(?!\d{3}(?!\d))|\s+(?:and|while|whereas|but|however)\s+', re.I)
+
+
+def metrics_in(text: str) -> set[str]:
+    return {name for name, pattern in _METRIC_PATTERNS if pattern.search(text or '')}
+
+
+def variants_in(text: str) -> set[str]:
+    """模型规格变体（base / large / big …）。只认三类写法，避免 'large batch' 误伤：
+    1. 连字符标识：BERT-base、RoBERTa-large；
+    2. 限定名词：base model、large variant；
+    3. 表格行首/单元格：`base | 6 512 …`、`base: 110M`。"""
+    found = set()
+    for pattern in (_HYPHEN_VARIANT, _QUALIFIED_VARIANT, _TABLE_VARIANT):
+        for match in pattern.finditer(text or ''):
+            token = re.search(rf'\b({_VARIANT_WORDS})\b', match.group(0), re.I)
+            if token:
+                found.add(token.group(1).lower())
+    return found
+
+
+def attribution_conflict(answer: str, pool: str) -> str:
+    """答案与原文对同一数值绑定的指标/变体不一致时返回拒绝理由，否则返回空串。"""
+    clauses = [part for part in _CLAUSE_SPLIT.split(pool or '') if part and part.strip()]
+    for sentence in _CLAUSE_SPLIT.split(answer or ''):
+        if not sentence or not sentence.strip():
+            continue
+        a_numbers = numbers_in(sentence)
+        if not a_numbers:
+            continue
+        a_metrics = metrics_in(sentence)
+        a_variants = variants_in(sentence)
+        for number in sorted(a_numbers):
+            related = [part for part in clauses if number in numbers_in(part)]
+            if not related:
+                continue  # 数值本身不在池里 → 前面的 naked 检查已经处理
+            satisfied = False
+            mismatch = []
+            for part in related:
+                e_metrics = metrics_in(part)
+                e_variants = variants_in(part)
+                if a_metrics and e_metrics and not (a_metrics & e_metrics):
+                    mismatch.append(f'原文同一数值对应的是 {"、".join(sorted(e_metrics))}，'
+                                    f'答案写成了 {"、".join(sorted(a_metrics))}')
+                    continue
+                if a_variants and e_variants and not (a_variants & e_variants):
+                    mismatch.append(f'原文把该数值绑在 {"/".join(sorted(e_variants))} 上，'
+                                    f'与答案里的 {"/".join(sorted(a_variants))} 不一致')
+                    continue
+                satisfied = True
+                break
+            if not satisfied:
+                detail = '；'.join(dict.fromkeys(mismatch)) or '原文里该数值的归属与答案不一致'
+                return f'数值 {number} 的归属对不上：{detail}'
+    return ''
 
 
 def _normalize_url(token: str) -> str:
@@ -934,6 +1022,14 @@ class AgentRun:
                 args['refs'] = merged
                 refs = merged
                 cited = [by_ref[str(r).strip().upper()] for r in merged if str(r).strip().upper() in by_ref]
+                pool = ' '.join((e.get('text') or '') for e in cited)
+                # 扩引用后同样要过归属核验：同一篇里 base 110M / large 340M 分处两段时，
+                # 答非所问的 "base 340M" 靠扩引用会绕过下面的 naked 检查直接放行。
+                conflict = attribution_conflict(answer, pool)
+                if conflict:
+                    self.state.audit.append({'answer': answer[:200], 'refs': merged,
+                                             'verdict': 'reject_attribution'})
+                    return {'ok': False, 'why': conflict, 'digest': 'attribution mismatch'}
                 self.state.audit.append({'answer': answer[:200], 'refs': merged,
                                          'verdict': 'accept_widened_refs', 'scope': sorted(
                                              n for n in scope if n)})
@@ -949,6 +1045,13 @@ class AgentRun:
                                          'scope': sorted(n for n in scope if n)})
             return {'ok': False, 'why': why,
                     'digest': f'checked {len(cited)} refs'}
+        # 归属核验：数字在引用的原文里，但它说的是不是答案说的那个对象/指标？
+        # 放在 naked 之后（数字都不在才轮不到这里），中文检查之前。
+        conflict = attribution_conflict(answer, pool)
+        if conflict:
+            self.state.audit.append({'answer': answer[:200], 'refs': list(refs),
+                                     'verdict': 'reject_attribution'})
+            return {'ok': False, 'why': conflict, 'digest': 'attribution mismatch'}
         # 中文答案对照英文原文：译文不保留逐词对应，语义比对用规则做不到。
         # 放在数值/单位校验之后，只处理"没有数字可供核对"的中文结论：
         # ① 专名（BERT/TPU/P100）在整个证据池里都查不到 → 视为编造；

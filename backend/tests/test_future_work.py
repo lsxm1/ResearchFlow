@@ -391,6 +391,23 @@ class RecheckTest(unittest.TestCase):
         self.assertEqual(report['ideas'][0]['solved_by'][0]['checked_by'], 'words')
         self.assertEqual(self._asks, [])
 
+    def test_cited_prior_work_is_not_a_candidate(self):
+        # ViT→CLIP 的假阳性：CLIP 那句只是在综述 VirTex/ICMLM 的对比学习，
+        # 带 "et al." 又不带第一人称，不能进候选池。
+        reset()
+        add_document(A, 'Vision', '2010.11929')
+        add_document(B, 'CLIP', '2103.00020')
+        add_chunk(A, 9, 'We leave exploration of contrastive pre-training to future work.',
+                  section='5')
+        add_chunk(B, 2, 'VirTex (Desai & Johnson, 2020) and ICMLM (Sariyildiz et al., 2020) '
+                        'have recently demonstrated contrastive objectives.', section='2', seq=1)
+        add_chunk(B, 3, 'We train a contrastive model on image text pairs.', section='4', seq=2)
+        fw.reset_cache()
+        pool = fw._recheck_pool('We leave exploration of contrastive pre-training to future work.',
+                                B, set())
+        self.assertTrue(all('et al' not in item['text'] for item in pool), pool)
+        self.assertTrue(any('We train' in item['text'] for item in pool), pool)
+
     def test_disabled_mode_is_stated_on_the_panel(self):
         os.environ['RF_FUTURE_WORK_RECHECK'] = '0'
         fw.reset_cache()
@@ -423,11 +440,13 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(fw.elements('we plan to do more'), [])
 
     def test_partial_when_evidence_misses_the_listed_targets(self):
-        idea = self._run('We extend the retrieval pipeline to a much larger archive and report '
+        # 证据只落到 patents、没提 filings（共享 retrieval / pipeline / patents 三个实词，
+        # 过得了收紧后的 ≥3 门槛），应判 partial 而不是 solved。
+        idea = self._run('We extend the retrieval pipeline to patents and report '
                          'a nine point gain over the previous system.')
         self.assertEqual(idea['verdict'], 'partial', idea['why'])
         self.assertEqual(idea['covers']['wanted'], ['patents', 'filings'])
-        self.assertEqual(idea['covers']['covered'], [])
+        self.assertEqual(idea['covers']['covered'], ['patents'])
         self.assertIn('部分已解决', idea['why'])
         # 证据本身仍然是有效的，不能因为判了 partial 就不给人看。
         self.assertTrue(idea['solved_by'])

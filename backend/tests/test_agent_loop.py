@@ -264,6 +264,54 @@ class CriticBindingTest(unittest.TestCase):
         self.assertEqual(args['refs'], ['P2'], '引用应被更新为真正支撑答案的那条证据')
 
 
+class AttributionTest(unittest.TestCase):
+    """数字在原文里 ≠ 数字在原文里说的是你说的那个对象。
+
+    外部评审直接调用 critic 构造的三组反例，旧实现全部放行。判据只在原文
+    明确把数值绑到别的指标/变体时拒绝；原文没写变体/指标时不拦。
+    """
+
+    def _verdict(self, answer, *passages):
+        run = AgentRun('q', {}, lambda a, b: '', ['paper'])
+        run.state.evidence = [
+            {'document_id': 'paper', 'page': i, 'text': text, 'id': f'e{i}'}
+            for i, text in enumerate(passages, 1)
+        ]
+        return run.critic({'answer': answer, 'refs': [f'P{i + 1}' for i in range(len(passages))]})
+
+    def test_variant_swap_in_one_passage_is_rejected(self):
+        verdict = self._verdict('BERT-base has 340M parameters.',
+                                'BERT-base has 110M parameters. BERT-large has 340M parameters.')
+        self.assertFalse(verdict['ok'], '原文说 340M 属于 BERT-large，不能说成 base')
+
+    def test_swapped_variants_across_passages_are_rejected(self):
+        verdict = self._verdict('BERT-base has 340M parameters. BERT-large has 110M parameters.',
+                                'BERT-base has 110M parameters.', 'BERT-large has 340M parameters.')
+        self.assertFalse(verdict['ok'])
+
+    def test_metric_mismatch_steps_vs_epochs_is_rejected(self):
+        verdict = self._verdict('BERT was trained for 1,000,000 epochs.',
+                                'BERT was trained for 1,000,000 steps.')
+        self.assertFalse(verdict['ok'], '原文写的是 steps，写成 epochs 不是同一个事实')
+
+    def test_correct_variant_and_metric_is_accepted(self):
+        verdict = self._verdict('BERT-large has 340M parameters.',
+                                'BERT-base has 110M parameters. BERT-large has 340M parameters.')
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+    def test_evidence_without_variant_does_not_block(self):
+        """原文没写变体（表格 chunk 只写 params=65）时不拦，宁可漏、不误杀。"""
+        verdict = self._verdict('The base model has 65 million parameters.',
+                                'base | 6 512 2048 8 64 64 0.1 0.1 100K | params=65（原表单位 ×106，即 65000000）')
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+    def test_common_phrase_large_batch_does_not_count_as_variant(self):
+        """'large batch' 不是模型变体，不能拿它把正确答案误杀成归属冲突。"""
+        verdict = self._verdict('BERT-base was trained with a batch size of 256 sequences.',
+                                'We use a large batch size of 256 sequences for training BERT-base.')
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+
 class CompareToolTest(unittest.TestCase):
     """结构化对比工具：缺项必须显式写"未找到"，不能沉默或编造。"""
 
