@@ -299,6 +299,28 @@ class AttributionTest(unittest.TestCase):
                                 'BERT-base has 110M parameters. BERT-large has 340M parameters.')
         self.assertTrue(verdict['ok'], verdict['why'])
 
+    def test_table_number_is_not_a_fact_number(self):
+        """'Table 1' 的 1 不是事实数值；否则含表引用的正确回答会被归属校验打回。
+
+        实测（S2）：答案 "ALBERT-base uses 12 encoder layers (L=12) … 12M parameters (Table 1, page 5)"
+        里 Table 1 的 1 被抽出，按 "12 layers" 判它属于 layers、答案写 params → 正确回答被打回 4 次。
+        """
+        self.assertNotIn('1', numbers_in('ALBERT-base uses 12 encoder layers (Table 1, page 5).'))
+        self.assertIn('65000000', numbers_in('Table 3 shows 65M parameters.'))
+
+    def test_model_suffix_and_exponent_are_not_fact_numbers(self):
+        """T5-11B 的 11 与 2^11 不是事实数量；否则 T5 答案会被判 "11 不在原文"。"""
+        found = numbers_in("T5-11B has 11 billion parameters and a batch of 2^11 sequences.")
+        self.assertNotIn('11', found)
+        self.assertIn('11000000000', found)
+
+    def test_negative_answer_with_converted_number(self):
+        """拒答句里带换算数字（84 小时）仍是拒答：状态应为 no_answer 而不是失败。"""
+        self.assertTrue(AgentRun._is_negative_answer(
+            'The paper does not report training time in minutes. It reports 3.5 days (i.e., 84 hours).'))
+        self.assertFalse(AgentRun._is_negative_answer(
+            'Transformer uses 8 P100 GPUs, not 4 TPU chips instead.'))
+
     def test_evidence_without_variant_does_not_block(self):
         """原文没写变体（表格 chunk 只写 params=65）时不拦，宁可漏、不误杀。"""
         verdict = self._verdict('The base model has 65 million parameters.',

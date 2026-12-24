@@ -294,6 +294,7 @@ def numbers_in(text: str) -> set[str]:
     '300k' 应得到 '300000'，与 '300,000' 相等，避免单位写法差异造成误报。
     注意先剔除 P1/D2 这类引用编号：它们不是事实，参与比对会把正确结论判成幻觉。
     """
+    # 引用编号 P1..P99（含 P10+ 两位）不是事实数字；三位以上跳过，因为有 P100 GPU 型号。
     text = re.sub(r'\b[PD]\d{1,2}\b', ' ', text or '')
     # 千分位先合并成一个数：中文答案常写 "100,000步"（逗号后紧跟汉字），
     # 而 NUMBER 的右边界只认空白/标点，会把 100,000 拆成 100 和 000。
@@ -312,6 +313,19 @@ def numbers_in(text: str) -> set[str]:
     text = SUBSCRIPT.sub(' ', text)
     # P100 / A100 / V100 里的数字是型号，不是数量。只在前后都没有字母时才算数值。
     text = re.sub(r'\b[PVAH]\d{3,4}\b', ' ', text)
+    # 指数（2^11）、型号后缀（T5-11B / GPT-3 / RoBERTa-large）不是数量。
+    # 实测：T5 题答案 "T5-11B ... 2^11 sequences ... 1 trillion tokens" 里，
+    # 2^11 的 11 与 T5-11B 的 11 被当成事实数字，裁判判"11 不在引用原文中"，
+    # 正确答案被打回三次。指数整段去掉，字母-数字混写的型号整段去掉。
+    text = re.sub(r'\d+\s*\^\s*\d+', ' ', text)
+    text = re.sub(r'\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z][A-Za-z0-9]*\b', ' ', text)
+    text = re.sub(r'\b[A-Za-z]+-\d+\b', ' ', text)
+    # 表格/图表引用编号 "Table 1"、"Figure 3"、"Sec. 2.1" 不是事实数值。
+    # 实测：答案末尾 "(Table 1, page 5)" 里的 1 被抽出，裁判按 "12 layers" 判它
+    # 属于 layers、答案却写着 params → 正确回答被打回四次。
+    # 只去掉紧跟引用词的编号（表/图/节/式/章/节号 + 数字），不动 "Table 3 shows 65M" 里的数字。
+    text = re.sub(r'\b(?:table|figure|fig\.?|section|sec\.?|appendix|equation|eq\.?|chapter)\s+\d+[a-z]?\b',
+                  ' ', text, flags=re.I)
     out = set()
     for match in NUMBER.finditer(text or ''):
         digits = (match.group(1) or '').replace(',', '')
@@ -504,6 +518,23 @@ def _raw_variant_values(text: str) -> dict:
     return pairs
 
 
+def _metrics_near(sentence: str, number: str, window: int = 60) -> set:
+    """答案分句里，紧挨着某个数值的指标词集合（±window 字符）。
+
+    整句指标集在"12 layers and 12M params"这种并列句里会把两个数字的指标混在一起，
+    导致正确回答被归属校验打回。取离该数值最近的指标词才对应"这个数字说的是什么"。
+    """
+    hits = set()
+    for name, pattern in _METRIC_PATTERNS:
+        for m in pattern.finditer(sentence or ''):
+            lo, hi = max(0, m.start() - window), m.end() + window
+            chunk = sentence[lo:hi]
+            if number in numbers_in(chunk):
+                hits.add(name)
+                break
+    return hits
+
+
 def attribution_conflict(answer: str, pool: str) -> str:
     """答案与原文对同一数值绑定的指标/变体不一致时返回拒绝理由，否则返回空串。
 
@@ -540,14 +571,21 @@ def attribution_conflict(answer: str, pool: str) -> str:
             related = [part for part in clauses if number in numbers_in(part)]
             if not related:
                 continue  # 数值本身不在池里 → 前面的 naked 检查已经处理
+            # 指标只在"与这个数值的绑定"上比，而不是整句里出现过的所有指标。
+            # 反例（新用例）：表格行 "12 layers | 12M params" 的答案句
+            # "ALBERT-base has 12 layers and 12M params" 整句同时含 layers 和 params，
+            # 拿整句指标集去和原文的 {layers} 比就判"归属对不上"，把正确答案打回。
+            # 判据：取答案里**离这个数值最近的指标词**（左右各 60 字符窗口），
+            # 原文侧取该数值所在分句的指标词；两者有交集才算对上。
+            local_a = _metrics_near(sentence, number)
             satisfied = False
             mismatch = []
             for part in related:
                 e_metrics = metrics_in(part)
                 e_variants = variants_in(part)
-                if a_metrics and e_metrics and not (a_metrics & e_metrics):
+                if local_a and e_metrics and not (local_a & e_metrics):
                     mismatch.append(f'原文同一数值对应的是 {"、".join(sorted(e_metrics))}，'
-                                    f'答案写成了 {"、".join(sorted(a_metrics))}')
+                                    f'答案写成了 {"、".join(sorted(local_a))}')
                     continue
                 if a_variants and e_variants and not (a_variants & e_variants):
                     mismatch.append(f'原文把该数值绑在 {"/".join(sorted(e_variants))} 上，'
@@ -738,6 +776,17 @@ class AgentRun:
         # 但论文未给出训练步数"——因为句尾有"未给出"，整条被标成 no_answer，
         # 前端于是把它当"什么都没查到"展示，明明两个断言都有原文依据。
         # 判据用可核对的事实：有数值就说明给了实质内容。
+        # 拒答句里常有原文有据的数值（"原文只写 3.5 days，没有精确到分钟的数字"），
+        # 所以不能"有数字就否决"。若开头就是明确的否定陈述（does not report / only states /
+        # 未报告…），即使带数字也按 no_answer 处理——否则 U2 这类题会以"数值 84 不在原文"
+        # 失败收尾（84 是模型把 3.5 days 换算成小时的副产物）。
+        lead_negative = 'does not report' in text or 'does not provide' in text \
+            or 'not reported' in text or '未报告' in text or '未提及' in text
+        if lead_negative and len(text) <= 400:
+            # 但若句子后半接的是"原文支持的事实"（如 "… 未报告训练步数，但论文用了 P100"），
+            # 它不是拒答而是部分否定 → 不算 no_answer。
+            if not any(c in text for c in (' but ', 'however', '而是要', '但论文', '但文章')):
+                return True
         if numbers_in(answer):
             return False
         # 没有数值时，长答案通常是定性叙述，也不该按"没找到"处理。

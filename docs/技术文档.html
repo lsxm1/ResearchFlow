@@ -1064,6 +1064,21 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <td>12 道单跳事实题区分度耗尽；语义后端保留为默认能力但不宣称收益</td>
 </tr>
 <tr>
+<td><strong>长文档（541 页教材）实测</strong></td>
+<td>正文抽取 5.9s、结构重建 152.7s、结构块 6,344（公式 1,111）、标题树/跨章节检索/页读取均通过；教材单文档不建 LSA（矩阵 258MB 会 OOM，退回 BM25 标 sparse）</td>
+<td>12-24 实测，脚本 <code>scripts/verify_udl_longdoc.py</code>；见 <code>docs/实验_长文档541页验证.md</code></td>
+</tr>
+<tr>
+<td><strong>复杂任务 Agent 对照（8 题）</strong></td>
+<td>Agent 7/8 vs 基线 6/8（多文献、错误前提、拒答、多步补搜）；代价 3.9 倍步数 / 约 8 倍耗时；唯一输的 U2 是拒答句带换算数字被裁判打回</td>
+<td>见 <code>docs/实验_复杂任务Agent对照.md</code></td>
+</tr>
+<tr>
+<td><strong>Future Work 真实正例只有 1 条站得住</strong></td>
+<td>词面判据 3 条 solved 逐条质询模型后仅 1 条（Longformer→Fastformer）高置信度成立，2 条为假阳性</td>
+<td>见 <code>docs/FutureWork_真实正例.md</code>；不降门槛凑数</td>
+</tr>
+<tr>
 <td><strong>单跳事实题上 Agent 命中率与固定流程持平</strong></td>
 <td>公平化重跑（同检索器、同模型、修好题面与判分）：基线 12/12 vs Agent 12/12；Agent 平均 2.1 步 / 5.0 s，基线 1 次调用 / 1.7 s</td>
 <td>这类题的瓶颈在检索与解析，不在"要不要多走一步"；Agent 的收益要靠在多跳题、拒答题上另行度量</td>

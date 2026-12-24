@@ -80,6 +80,20 @@ CASES = [
     {'id': 'T1', 'subject': 't5', 'paper': 'T5', 'arxiv': '1910.10683', 'version': 4,
      'q': 'How many parameters does the largest model have?',
      'must': ['11'], 'kind': 'billion'},
+    # 541 页真实教材（Understanding Deep Learning, Prince v5.0.3）—— 官方 3.2 长文档用例素材。
+    # 不设 subject：教材不是 arXiv 论文，主体名就是书名。答案里若只出现别的模型名也不该误杀。
+    {'id': 'UDL1', 'paper': 'Understanding Deep Learning', 'doc_id': 'UnderstandingDeepLearning_02_09_26_C',
+     'q': 'What is a shallow neural network in this book?',
+     'must': ['input', 'hidden', 'output', 'layer'], 'kind': 'word'},
+    {'id': 'UDL2', 'paper': 'Understanding Deep Learning', 'doc_id': 'UnderstandingDeepLearning_02_09_26_C',
+     'q': 'In the book, what does the dropout operation do during training?',
+     'must': ['drop', 'zero', 'random', 'unit'], 'kind': 'word'},
+    {'id': 'UDL3', 'paper': 'Understanding Deep Learning', 'doc_id': 'UnderstandingDeepLearning_02_09_26_C',
+     'q': 'What is batch normalization used for in the textbook?',
+     'must': ['batch', 'normal'], 'kind': 'word'},
+    {'id': 'UDL4', 'paper': 'Understanding Deep Learning', 'doc_id': 'UnderstandingDeepLearning_02_09_26_C',
+     'q': 'What are the two main problems that backpropagation addresses?',
+     'must': ['gradient', 'parameter'], 'kind': 'word'},
 ]
 
 # 否定词（出现在命中词前面若干个词以内，该次出现就不算数）
@@ -237,8 +251,11 @@ def hit(case, answer):
     return any(abs(value - expected * scale) < 1e-6 for value in numbers)
 
 
+UDL_DOI = 'UnderstandingDeepLearning_02_09_26_C'
+
+
 def resolve_doc(con, case):
-    """按 arXiv 编号 + 版本定位文档；绑不定就返回 None，不拿别的论文/别的版本凑数。
+    """按 arXiv 编号 + 版本（或教材 DOI/id）定位文档；绑不定就返回 None，不拿别的论文/别的版本凑数。
 
     外部评审反例：指定不存在的 Transformer v6 时，旧实现退回 v7——题面绑死了版本，
     却悄悄换成另一个版本作答，等于把「版本」这层绑定形同虚设。要了版本就必须有。
@@ -250,6 +267,12 @@ def resolve_doc(con, case):
     for row in rows:
         if wanted is not None and row['version'] == wanted:
             return row
+    if case.get('doc_id'):
+        # 非 arXiv 文档（541 页教材）用固定 id / 文件名绑定，不去猜编号。
+        rows = con.execute(
+            "SELECT id, title, version, page_count FROM documents WHERE id=? AND status IN ('ready','partial')",
+            (case['doc_id'],)).fetchall()
+        return rows[0] if rows else None
     if wanted is not None:
         return None
     return rows[0] if rows else None

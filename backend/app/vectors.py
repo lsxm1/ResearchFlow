@@ -34,6 +34,7 @@ from .retrieval import STOP, terms
 DIM = 128          # LSA 回退的向量维度（语义后端固定 384 维，见 semantic.DIM）
 MAX_VOCAB = 20000  # 词表上限，防止 541 页教材把矩阵撑爆
 MIN_CHUNKS = 8     # 少于这个数量，SVD 没有统计意义，直接退回 BM25
+LSA_MAX_DENSE_CELLS = 2_500_000  # 稠密 LSA 矩阵元素上限（约 10MB），超过就不建
 EMBED_DIR = DATA / 'embeddings'   # 语义向量的落盘缓存
 
 # 进程内缓存：key = 文档集合。marker 是 chunk 数，论文重新解析后会自动失效。
@@ -144,6 +145,13 @@ def _neural_build(rows):
 
 def _lsa_build(rows):
     """LSA 回退：TF-IDF + 截断 SVD。语义后端不可用时的稠密通道。"""
+    # 单文档超长（541 页教材 5212 段 × 12972 词 ≈ 258MB 稠密矩阵）时，32 位/低内存环境
+    # np.zeros 直接 MemoryError，整条混合检索连带任务一起失败。先在入口兜住：
+    # 用同样的 terms() 词项做维数估计，超限就返回 None，调用方退回纯 BM25
+    # （retrieval.retrieve_hybrid 本来就支持 dense 缺失）。
+    size_est = len(rows)
+    if size_est * MAX_VOCAB > LSA_MAX_DENSE_CELLS:
+        return None
     bag = []
     for row in rows:
         tokens = [token for token in terms(row['text'] or '') if token not in STOP]
@@ -161,6 +169,11 @@ def _lsa_build(rows):
     for token, position in vocab.items():
         idf[position] = math.log((1 + size) / (1 + freq[token])) + 1.0
 
+    return _lsa_build_dense(bag, vocab, idf, size)
+
+
+def _lsa_build_dense(bag, vocab, idf, size):
+    """稠密 LSA（小文档）。TF-IDF → 行归一 → 截断 SVD。"""
     matrix = np.zeros((size, len(vocab)), dtype=np.float32)
     for row_index, counts in enumerate(bag):
         for token, count in counts.items():
