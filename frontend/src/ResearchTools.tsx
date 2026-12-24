@@ -452,13 +452,15 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         {data.method}</p>
       {data.ideas.map((item,i) => {
         const check = item.solved_by[0]?.checked_by;
-        // 三层标签：复核通过（模型二判）→ 已被解决；词面命中但未复核 → 候选回应；被模型否决 → 复核否决
+        // 标签口径（第四轮复审）：区分「回应了同一个问题」与「实现了指定方法」，只有后者才是「已解决」。
+        //  - 模型复核确认 → 已被解决（模型复核）
+        //  - 词面命中但未复核（含离线/预算用尽的 words）→ 一律只显示「候选回应」，不当结论
+        //  - 模型高置信度否决 → 无法判定，并在下方展示否决理由（如主题相近但机制不同）
         const tone = item.verdict === 'solved' ? (check === 'model' ? 'cited' : 'partial')
           : item.verdict === 'partial' ? 'partial'
           : item.verdict === 'open' ? 'unknown' : 'absent';
         const label = item.verdict === 'solved'
-          ? (check === 'model' ? '已被解决（模型复核）'
-            : check === 'words-unverified' ? '候选回应（未复核）' : '已被解决（词面）')
+          ? (check === 'model' ? '已被解决（模型复核）' : '候选回应（未复核）')
           : item.verdict === 'partial' ? '部分已解决'
           : item.verdict === 'open' ? '仍开放' : '无法判定';
         return <article className="tool-result idea" key={i}>

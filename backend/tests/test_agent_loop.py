@@ -333,6 +333,58 @@ class AttributionTest(unittest.TestCase):
                                 'We use a large batch size of 256 sequences for training BERT-base.')
         self.assertTrue(verdict['ok'], verdict['why'])
 
+    # ---- 第四轮复审：中文指标绑定与"最近指标"（P0） ----
+    BERT_PARAMS = ('We primarily report results on two model sizes: BERTBASE (L=12, H=768, A=12, '
+                   'Total Parameters=110M) and BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M). '
+                   'BERT was trained for 1,000,000 steps.')
+
+    def test_chinese_variant_swap_is_rejected(self):
+        """中文"BERT-base 有 340M 参数"必须像英文那样被拦（旧实现把 参数 归成 __any__ 放行）。"""
+        verdict = self._verdict('BERT-base 有 340M 参数。', self.BERT_PARAMS)
+        self.assertFalse(verdict['ok'], '中文把 base 的参数说成 340M 必须拒绝')
+
+    def test_chinese_correct_variant_is_accepted(self):
+        verdict = self._verdict('BERT-base 有 110M 参数。', self.BERT_PARAMS)
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+    def test_nearest_metric_within_sentence(self):
+        """一句里两个数、两个指标：1M 是 steps、110M 是 params，不能按字母序配成 params。"""
+        verdict = self._verdict('BERT-base was trained for 1M steps and has 110M parameters.',
+                                self.BERT_PARAMS)
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+    def test_mixed_metric_order_is_accepted(self):
+        verdict = self._verdict('BERT-base has 110M parameters and was trained for 1M steps.',
+                                self.BERT_PARAMS)
+        self.assertTrue(verdict['ok'], verdict['why'])
+
+    def test_metric_swap_steps_vs_epochs_chinese_and_english(self):
+        pool = 'BERT was trained for 1,000,000 steps.'
+        self.assertFalse(self._verdict('BERT 训练了 1,000,000 个 epoch。', pool)['ok'])
+        self.assertFalse(self._verdict('BERT was trained for 1,000,000 epochs.', pool)['ok'])
+
+    def test_page_and_section_numbers_are_not_fact_numbers(self):
+        """M2 实测：模型答对了 V100 与 4,096，却被"(page 6, page 14)"的页码连拒三次。"""
+        from app.loop import numbers_in
+        self.assertEqual(numbers_in('Longformer (page 6, page 14, and page 16). 4,096'), {'4096'})
+        self.assertEqual(numbers_in('见第 6 页、第 14 页；第 3.1 节；共 4,096'), {'4096'})
+        self.assertNotIn('1', numbers_in('ALBERT uses 12 layers (Table 1, page 5).'))
+        self.assertIn('1000000', numbers_in('trained for 1,000,000 steps.'))
+
+    def test_comparison_answer_with_lowercase_after_period_is_not_flagged(self):
+        """答案 "…(16 TPU chips total). schedule — …" 的 ". s" 不能被当成 steps 的 s。"""
+        pool = ('We train with batch size of 256 sequences (256 sequences * 512 tokens = 128,000 '
+                'tokens/batch) for 1,000,000 steps, which is approximately 40 epochs over the 3.3 '
+                'billion word corpus. Training of BERTBASE was performed on 4 Cloud TPUs in Pod '
+                'configuration (16 TPU chips total). Training of BERTLARGE was performed on 16 Cloud '
+                'TPUs (64 TPU chips total). Each pre-training took 4 days to complete.')
+        answer = ('BERT (P1): Training hardware — BERTBASE was trained on 4 Cloud TPUs in Pod '
+                  'configuration (16 TPU chips total), and BERTLARGE on 16 Cloud TPUs (64 TPU chips '
+                  'total). Schedule — batch size of 256 sequences (256 × 512 tokens = 128,000 '
+                  'tokens/batch) for 1,000,000 steps, approximately 40 epochs over the 3.3 billion '
+                  'word corpus; each pre-training took 4 days to complete.')
+        self.assertEqual(self._verdict(answer, pool)['why'], '', '完全正确的对比答案不能被打回')
+
 
 class CompareToolTest(unittest.TestCase):
     """结构化对比工具：缺项必须显式写"未找到"，不能沉默或编造。"""
@@ -996,6 +1048,116 @@ class TrimTest(unittest.TestCase):
         picked = 'The feed-forward inner dimension is 2048 in the base model. '
         out = trim(filler + picked * 2, limit=240, anchor='feed-forward dimension')
         self.assertIn('2048', out)
+
+    def test_chinese_question_expands_to_english_anchors(self):
+        """第四轮复审 P0：中文题面一个英文锚词都没有，trim 把 "1,000,000 steps" 砍掉。
+
+        中文 "训练步数" 要能按中英检索词映射展开成 steps/step，并且数字+变体+
+        指标同句的句子要排在前面——否则证据按原顺序截断，答题句落在截断线之后。
+        """
+        from app.loop import anchor_terms, trim
+        terms = anchor_terms('对比 Transformer 和 BERT 的训练硬件与训练步数，区分 base 和 big')
+        for w in ('steps', 'hardware', 'base', 'big'):
+            self.assertIn(w, terms, f'中文题面应展开出英文锚词 {w}')
+        filler = 'Background material with no figures at all. ' * 40
+        decisive = 'We train with batch size of 256 sequences for 1,000,000 steps, approximately 40 epochs.'
+        out = trim(filler + decisive + ' More filler text after the decisive sentence. ' * 5,
+                   limit=360, anchor='训练步数，区分 base 和 big')
+        self.assertIn('1,000,000 steps', out)
+
+    def test_best_sentence_finds_answer_sentence_for_chinese_question(self):
+        """中文题的 hint 不能只挑到 "50% of the time B…" 这种阈值句。"""
+        from app.loop import best_sentence
+        text = ('To generate each training input sequence, we sample two spans of text from the corpus. '
+                '50% of the time B is the actual next sentence that follows A and 50% of the time it is a random sentence. '
+                'We train with batch size of 256 sequences for 1,000,000 steps, which is approximately 40 epochs.')
+        hint = best_sentence(text, '对比 Transformer 和 BERT 的训练硬件与训练步数，区分 base 和 big')
+        self.assertIn('1,000,000 steps', hint)
+
+
+class KeyFactsTest(unittest.TestCase):
+    """第四轮复审 P0：对比表里已核实的原文事实，不能经过通用截断后丢失。
+
+    payload 新增 key_facts；即使 evidence 的 text 在短上限下被裁掉，
+    key_facts 里仍带着原文句、页码与证据编号。同时要能对照表反查"未报告"。
+    """
+
+    def _evidence_and_comparison(self):
+        evidence = [
+            {'id': 'bert:13:18#0', 'document_id': 'bert', 'page': 13, 'section': 'A.2',
+             'text': 'To generate each training input sequence, we sample two spans. ' * 8
+                     + 'We train with batch size of 256 sequences for 1,000,000 steps, which is approximately 40 epochs.'},
+            {'id': 'trans:7:7#0', 'document_id': 'trans', 'page': 7, 'section': '3',
+             'text': 'We trained our models on one machine with 8 NVIDIA P100 GPUs. '
+                     'We trained the base models for a total of 100,000 steps or 12 hours. '
+                     'The big models were trained for 300,000 steps (3.5 days).'},
+        ]
+        comparison = {
+            'papers': [{'id': 'bert', 'title': 'BERT: Pre-training of Deep Bidirectional Transformers'},
+                       {'id': 'trans', 'title': 'Attention Is All You Need'}],
+            'rows': [
+                {'key': 'schedule', 'label': '训练步数、耗时', 'cells': [
+                    {'document_id': 'bert', 'status': 'verified_excerpt',
+                     'excerpts': [{'label': '训练步数', 'status': 'verified_excerpt',
+                                   'source_id': 'bert:13:18#0', 'quote': 'We train with batch size of 256 sequences for 1,000,000 steps, which is approximately 40 epochs.',
+                                   'display': '1,000,000 steps'}]},
+                    {'document_id': 'trans', 'status': 'verified_excerpt',
+                     'excerpts': [{'label': '训练步数', 'status': 'verified_excerpt',
+                                   'source_id': 'trans:7:7#0', 'quote': 'We trained the base models for a total of 100,000 steps or 12 hours. The big models were trained for 300,000 steps (3.5 days).',
+                                   'display': '100,000 steps'}]},
+                ]},
+                {'key': 'hardware', 'label': '训练硬件', 'cells': [
+                    {'document_id': 'bert', 'status': 'verified_excerpt', 'source_id': 'bert:13:18#0',
+                     'quote': 'Training of BERTBASE was performed on 4 Cloud TPUs (16 TPU chips total).'},
+                    {'document_id': 'trans', 'status': 'verified_excerpt', 'source_id': 'trans:7:7#0',
+                     'quote': 'We trained our models on one machine with 8 NVIDIA P100 GPUs.'},
+                ]},
+                {'key': 'energy', 'label': '能耗', 'cells': [
+                    {'document_id': 'bert', 'status': 'missing', 'excerpts': []},
+                    {'document_id': 'trans', 'status': 'missing', 'excerpts': []},
+                ]},
+            ],
+        }
+        return evidence, comparison
+
+    def test_key_facts_survive_payload_with_refs_and_pages(self):
+        evidence, comparison = self._evidence_and_comparison()
+        run = AgentRun('对比 Transformer 和 BERT 的训练硬件与训练步数，区分 base 和 big', {}, None,
+                       ['bert', 'trans'])
+        run.state.evidence = evidence
+        run.state.comparison = comparison
+        payload = run.payload()
+        facts = payload.get('key_facts') or []
+        self.assertTrue(facts, '对比表存在时必须给出 key_facts')
+        blob = ' '.join(f['sentence'] for f in facts)
+        self.assertIn('1,000,000 steps', blob)
+        self.assertIn('300,000 steps', blob)
+        self.assertIn('100,000 steps', blob)
+        # 每条带证据编号与页码，模型可据此写 refs
+        step_fact = next(f for f in facts if '1,000,000 steps' in f['sentence'])
+        self.assertEqual(step_fact['ref'], 'P1')
+        self.assertEqual(step_fact['page'], 13)
+        self.assertEqual(step_fact['document_id'], 'bert')
+        # 对照表反查"未报告"：missing 格以 missing=True 出现，且不编造句子
+        missing = [f for f in facts if f.get('missing')]
+        self.assertTrue(missing and all(not f['sentence'] for f in missing))
+
+    def test_key_facts_do_not_bypass_payload_truncation(self):
+        """即使 evidence.text 被压到很短，key_facts 仍保留原文句（不经过通用截断）。"""
+        evidence, comparison = self._evidence_and_comparison()
+        run = AgentRun('训练步数', {}, None, ['bert', 'trans'])
+        run.state.evidence = evidence
+        run.state.comparison = comparison
+        run.state.evidence[0]['text'] = 'x' * 3000 + '1,000,000 steps'
+        payload = run.payload()
+        ev_text = ' '.join(e.get('text') or '' for e in payload['evidence'])
+        self.assertNotIn('1,000,000 steps', ev_text, '通用截断下它会被裁掉')
+        self.assertIn('1,000,000 steps', ' '.join(f['sentence'] for f in payload['key_facts'] or []))
+
+    def test_no_comparison_means_no_key_facts(self):
+        run = AgentRun('q', {}, None, ['a'])
+        run.state.evidence = [{'id': 'x', 'document_id': 'a', 'page': 1, 'text': 'short'}]
+        self.assertIsNone(run.payload().get('key_facts'))
 
 
 class ResolveDocTest(unittest.TestCase):

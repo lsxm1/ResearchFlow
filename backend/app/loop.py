@@ -220,6 +220,116 @@ def _salvage(text: str) -> dict:
     return data
 
 
+# ---------------------------------------------------------------------------
+# 中英检索词映射：模型/用户的题面常是中文，证据却是英文原文。
+# 第四轮复审实测：中文问"BERT 的训练步数"时，只按英文单词切题面一个锚词都抽不到，
+# 于是 best_sentence 只会挑"含数字的句子"（常常是 50% / 15% 这类阈值），
+# trim 的锚词为空，证据按原顺序截断——"1,000,000 steps"和"300,000 steps"
+# 恰好都在截断线之后，模型最终回答"BERT 未报告训练步数"。
+# 这里建立中文概念 → 英文原文词汇的映射，题面按它展开成英文锚词。
+# ---------------------------------------------------------------------------
+CJK_CONCEPTS = (
+    ('参数', 'parameter parameters params model size'),
+    ('步数', 'steps step iterations updates epoch epochs'),
+    ('迭代', 'iterations updates steps'),
+    ('轮数', 'epochs epoch'),
+    ('训练', 'training trained train pre-training pretrain'),
+    ('硬件', 'hardware gpu tpu gpus tpus accelerator'),
+    ('设备', 'hardware devices gpu tpu gpus tpus'),
+    ('芯片', 'chip chips tpu gpu'),
+    ('显卡', 'gpu gpus'),
+    ('时长', 'time took hours days duration wall-clock'),
+    ('耗时', 'time took hours days duration'),
+    ('时间', 'time took hours days duration'),
+    ('小时', 'hours hour'),
+    ('天', 'days day'),
+    ('分钟', 'minutes minute'),
+    ('层数', 'layers layer'),
+    ('层', 'layers layer'),
+    ('头', 'heads head attention'),
+    ('维度', 'dimension hidden size'),
+    ('隐藏', 'hidden size'),
+    ('序列', 'sequence sequences length'),
+    ('长度', 'length sequence'),
+    ('上下文', 'context window length'),
+    ('窗口', 'window context'),
+    ('批量', 'batch size'),
+    ('数据', 'dataset data corpus'),
+    ('语料', 'corpus words'),
+    ('词', 'tokens words'),
+    ('字', 'tokens'),
+    ('优化器', 'optimizer adam'),
+    ('学习率', 'learning rate'),
+    ('损失', 'loss'),
+    ('目标', 'objective loss'),
+    ('结构', 'architecture layers encoder decoder'),
+    ('架构', 'architecture encoder decoder'),
+    ('编码', 'encoder'),
+    ('解码', 'decoder'),
+    ('注意力', 'attention'),
+    ('归一化', 'normalization layer norm'),
+    ('精度', 'accuracy metric glue squad'),
+    ('指标', 'metric accuracy glue squad'),
+    ('准确率', 'accuracy metric'),
+    ('最大', 'largest maximum max'),
+    ('最小', 'smallest minimum min'),
+    ('模型', 'model models'),
+    ('规模', 'size parameter'),
+    ('版本', 'version variant size'),
+    ('加速', 'speedup accelerate'),
+    ('显存', 'memory'),
+    ('能耗', 'energy power electricity'),
+    ('耗电', 'electricity power energy consumption'),
+    ('复现', 'reproduce reproduction'),
+    ('代码', 'code github repository'),
+    ('基线', 'baseline'),
+)
+
+# 题面里的型号/变体词（中英混排也常见）与英文等价的检索词
+CJK_VARIANT_WORDS = {
+    '基础': 'base', '小': 'small', '中': 'medium', '大': 'large', '最大': 'largest', '超大': 'xlarge',
+}
+
+_CN_VARIANT_HINTS = (
+    ('base', ('base', '基础')),
+    ('big', ('big',)),
+    ('large', ('large',)),
+    ('small', ('small', '小')),
+)
+
+
+def anchor_terms(question: str) -> list[str]:
+    """从（可能中英混排的）题面里抽取英文锚词，供 best_sentence / trim 打分。
+
+    英文题：直接取 >=3 字母的词；中文题：按中英检索词映射展开，
+    并在题面出现型号区分时补上 base/big/large/small（证据原文里变体词是锚定的）。
+    返回去重后的词表，小写。
+    """
+    q = question or ''
+    words: list[str] = []
+    for w in re.findall(r'[A-Za-z]{3,}', q):
+        low = w.lower()
+        if low not in words:
+            words.append(low)
+    if not has_cjk(q):
+        return words
+    for zh, en in CJK_CONCEPTS:
+        if zh in q:
+            for w in en.split():
+                if w not in words:
+                    words.append(w)
+    for zh, en in CJK_VARIANT_WORDS.items():
+        if zh in q and en not in words:
+            words.append(en)
+    # 题面里明确要求区分型号时，把几个常见变体词一并当作锚词
+    if any(k in q.lower() for k in ('区分', 'variant', 'size', '版本', '档位')) or re.search(
+            r'(?<![A-Za-z])(base|big|large|small)(?![A-Za-z])', q.lower()):
+        for v, _zh in _CN_VARIANT_HINTS:
+            if v not in words:
+                words.append(v)
+    return words
+
+
 def trim(text: str, limit: int = TOOL_RESULT_CHARS, anchor: str = '') -> str:
     """截断工具返回，但不要砍掉关键句。
 
@@ -228,40 +338,61 @@ def trim(text: str, limit: int = TOOL_RESULT_CHARS, anchor: str = '') -> str:
 
     策略（按优先级）：
     1. 优先保留"含数字或全大写缩写"的句子（硬件数量、参数量、型号大多如此）
-    2. 其次保留问题关键词所在的句窗
+    2. 其次保留问题关键词所在的句窗（中问题按中英检索词映射展开成英文锚词）
     3. 都不命中才按前 N 字符截
+
+    第四轮复审实测：旧实现 `break` 在放不下的候选句上——按分数排序后，
+    一条很长的最高分句会把后面所有句都挡在门外。改为跳过放不下的、继续
+    装下还能装的关键句（得分高的先装），并保留开头 ≥1/3 的原文上下文。
     """
     text = ' '.join((text or '').split())
     if len(text) <= limit:
         return text
     # 关键句：含数字 + 单位，或含全大写缩写（TPU/GPU/P100），或含关键词 hardware/parameters 等
-    sentences = re.split(r'(?<=[.;])\s+', text)
-    anchor_words = [w for w in re.findall(r'[A-Za-z]{4,}', anchor.lower())]
+    # 切句：只看句末标点（. ! ? ;）。不能要求后面是大写字母——"Background material
+    # with no figures at all. The model…" 与 "…all. Background…" 在 PDF 文本里
+    # 常是数字开头的句子（"16 TPU chips"、"3.5 days"、"8 NVIDIA P100 GPUs"），
+    # 旧正则要求 lookahead 是大写/数字，遇到". Background"（大写 B 前面有空格没问题）
+    # 但 ". background" 或 "…at all. 8 NVIDIA" 这种数字开头的句子会被误并成一句。
+    sentences = [s for s in re.split(r'(?<=[.!?;])\s+', text) if s]
+    if len(sentences) <= 1:
+        sentences = [s for s in re.split(r'(?<=[.;:!?])\s+', text) if s]
+    anchor_words = anchor_terms(anchor)
     scored = []
-    for sentence in sentences:
-        score = 0
-        if re.search(r'\b\d+\b', sentence):
+    for position, sentence in enumerate(sentences):
+        score = 0.0
+        if re.search(r'\b\d[\d,]*(?:\.\d+)?\b', sentence):
             score += 2
         if re.search(r'\b[A-Z]{2,}\d*\b', sentence):
             score += 2
         lowered = sentence.lower()
-        for word in anchor_words:
-            if word in lowered:
-                score += 1
+        hits = sum(1 for word in anchor_words if word in lowered)
+        score += min(hits, 6) * 1.0
         if score:
-            scored.append((score, sentence))
+            # 同分时靠前的句子优先（原文上下文更连贯）
+            scored.append((score, -position, sentence))
     if scored:
-        scored.sort(key=lambda item: -item[0])
+        scored.sort(key=lambda item: (-item[0], -item[1]))
+        # 开头一小段原文保证上下文，再按分数从高到低追加关键句；放不下的跳过，
+        # 继续看后面更短的候选句（旧实现 break，一条长句会把其余关键句全挡掉）
         head = text[:limit // 3]
         picked = head
-        for _, sentence in scored:
+        for _score, _neg, sentence in scored:
             if sentence in picked:
                 continue
-            if len(picked) + len(sentence) + 1 > limit:
+            piece = sentence if len(picked) + len(sentence) + 1 <= limit else None
+            if piece is None:
+                # 只截取句子的开头部分（从句首到预算用完），至少保留 60 字符
+                room = limit - len(picked) - 1
+                if room >= 60:
+                    piece = sentence[:room]
+            if piece is None:
+                continue
+            picked += ' ' + piece
+            if len(picked) >= limit:
                 break
-            picked += ' ' + sentence
         if len(picked) >= limit // 2:
-            return picked
+            return picked.strip()
     return text[:limit] + '…'
 
 
@@ -331,6 +462,18 @@ def numbers_in(text: str) -> set[str]:
     # 只去掉紧跟引用词的编号（表/图/节/式/章/节号 + 数字），不动 "Table 3 shows 65M" 里的数字。
     text = re.sub(r'\b(?:table|figure|fig\.?|section|sec\.?|appendix|equation|eq\.?|chapter)\s+\d+[a-z]?\b',
                   ' ', text, flags=re.I)
+    # 第四轮复审（M2 实测）：页码 "(page 6, page 14)"、节号 "(Section 3.1)"、公式编号
+    # "Equation (3)" 与前面那些一样只是定位，不是事实数值。旧实现只去掉了 Table/Figure/
+    # Section + 数字，没去掉 page 14 / Section 3.1（点号把它拆成了 3 和 1）——
+    # 模型答对 V100 与 4,096 却被"16/14/6 不在引用的原文中"连拒三次。
+    # 页/节的复合编号要先吃掉（3.1 的 1 也要在内），再吃掉单独的页码/节号。
+    text = re.sub(r'\b(?:section|sec\.?|appendix|chapter)\s+\d+(?:\.\d+)*[a-z]?\b', ' ', text, flags=re.I)
+    text = re.sub(r'\bpages?\s+\d+(?:\s*[-–,]\s*\d+)*(?:\s+and\s+\d+)?\b', ' ', text, flags=re.I)
+    text = re.sub(r'\b(?:pp\.?)\s*\d+(?:\s*[-–]\s*\d+)?\b', ' ', text, flags=re.I)
+    # 中文答案里的"第 6 页 / 第 14、15 页 / 第 3.6 节"
+    # 节号可以带点号（第 3.1 节），页号是整数：两种分开吃，复合节号里的 1 也要去掉
+    text = re.sub(r'第\s*\d+(?:\.\d+)*\s*节', ' ', text)
+    text = re.sub(r'第\s*\d+(?:\s*[-–、,，]\s*\d+)*\s*[页章]', ' ', text)
     out = set()
     for match in NUMBER.finditer(text or ''):
         digits = (match.group(1) or '').replace(',', '')
@@ -368,14 +511,118 @@ def numbers_in(text: str) -> set[str]:
 # 判据只在"原文明确把该数值绑定到别的指标/别的变体"时拒绝；原文没写变体或
 # 指标时不拦（宁可漏，不误杀正确回答）。词表只收高频、无歧义的几类。
 # ---------------------------------------------------------------------------
+# 第四轮复审：指标字典只有英文，中文答案"BERT-base 有 340M 参数"里的「参数」
+# 被归成 __any__，原文是 params，归属校验无从比较 → 错答案被放行。
+# 中文词补进同一本字典，别名并到同一类：参数量/参数 → params，步数/训练步/迭代 → steps，
+# 轮/轮数/epoch → epochs，层/层数 → layers，头/注意力头 → heads，词元/标记 → tokens。
+# 注意放词顺序与长度：先长词后短词用正则的交替顺序保证（"训练步数"先于"步数"）。
 _METRIC_PATTERNS = (
-    ('params', re.compile(r'\b(?:parameters?|params?)\b', re.I)),
-    ('steps', re.compile(r'\b(?:steps?|iterations?|updates?)\b', re.I)),
-    ('epochs', re.compile(r'\bepochs?\b', re.I)),
-    ('layers', re.compile(r'\blayers?\b', re.I)),
-    ('heads', re.compile(r'\bheads?\b', re.I)),
-    ('tokens', re.compile(r'\btokens?\b', re.I)),
+    ('params', re.compile(r'\b(?:parameters?|params?)\b|参数量?|参数个数', re.I)),
+    ('steps', re.compile(r'\b(?:steps?|iterations?|updates?)\b|训练步数?|步数|迭代次数', re.I)),
+    ('epochs', re.compile(r'\bepochs?\b|训练轮数?|轮数|\bepoch\b', re.I)),
+    ('layers', re.compile(r'\blayers?\b|层数|编码器层|解码器层', re.I)),
+    ('heads', re.compile(r'\bheads?\b|注意力头|头数', re.I)),
+    ('tokens', re.compile(r'\btokens?\b|词元|标记数', re.I)),
 )
+
+# 数值抽取（供指标/变体绑定用）：ASCII 数字 + 可选英文倍率或中文量级。
+# 与 numbers_in 的 NUMBER 不同，这里只要"数 + 量级"，不带右边界约束——
+# "340M 参数" 的 "参数" 紧贴 M，NUMBER 的 lookahead 会吃掉 M 后面的汉字，这里要能读出 340000000。
+# 单字母倍率（M/k/B）必须紧跟数字、后面不能再接字母（"1M steps" 可以，"5040 minutes"
+# 的 m 不能当 million）；整词 billion/million/thousand 允许一个空格（"1.5 million"）。
+# 千分位写法（"1,000,000 steps"）在 _bind_values 里再按逗号剔除单字母倍率。
+_BIND_NUMBER = re.compile(
+    r'(?<![A-Za-z0-9_.\-])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)'
+    r'(?:\s*(billion|million|thousand)(?![A-Za-z])|\s*(k|m|b)(?![A-Za-z])'
+    r'|(?=[^\dA-Za-z]|$))'
+    r'(?:\s*(万|亿))?', re.I)
+_BIND_SCALE = {'billion': 1e9, 'b': 1e9, 'million': 1e6, 'm': 1e6, 'thousand': 1e3, 'k': 1e3,
+               '万': 1e4, '亿': 1e8}
+
+
+_PAREN_SPAN = re.compile(r'\([^()]{0,80}\)')
+_PCT_AFTER = re.compile(r'\s*(?:%|percent(?:age)?\b|％)', re.I)
+_ORDINAL_AFTER = re.compile(r'\s*(?:\)|\)|th\b|st\b|nd\b|rd\b|号|名|个|项|款|章|节|表|图)')
+_ORDINAL_BEFORE = re.compile(r'(?:第|#|No\.?|top)\s*$', re.I)
+
+
+def _bind_values(text: str) -> list[dict]:
+    """抽出文本里带量级的数值 [(value, start, end, metric)]，每个数绑定**最近的**指标词。
+
+    旧实现 _raw_variant_values 用「±40 字符窗口内存在的所有指标按字母序取第一个」，
+    实测 "BERT-base was trained for 1M steps and has 110M parameters." 被映射成
+    (base, params)=1M（steps 与 params 都在窗口里，alphabetical 第一个是 params）。
+    现在改为：对每个数值，在全部指标出现位置里找**最近**的一个（左指标右边界的
+    距离与右指标左边界的距离取小；同距离取右侧），再交给变体绑定。
+
+    另有几类"不是事实数值"的 token 要排除，否则它们会被最近指标误认成参数
+    （第四轮实测："BERTBASE (L=12, …, Total Parameters=110M)" 里的 12/768/16
+    全部被绑到最近的 params，把 base 的 110M 覆盖成 340M 或把 base 绑成 large）：
+    - 括号里的 L=12 / H=768 / A=12 这类模型规格（它们属于 layers/heads 概念，不进本表）；
+    - 百分数（50%）、序号（第 3 名 / 12th / "12、"）、表格与图号。
+    指标类比较只对带量级单位的数做，"12 layers" 不进指标比对（它由 naked 与 A 段管）。
+    """
+    text = _normalize_variant_text(text or '').replace('\n', ' ').replace('/n', ' ')
+    markers: list[tuple[int, int, str]] = []   # (start, end, metric)
+    for name, pattern in _METRIC_PATTERNS:
+        for m in pattern.finditer(text):
+            markers.append((m.start(), m.end(), name))
+    out = []
+    for m in _BIND_NUMBER.finditer(text):
+        digits = m.group(1).replace(',', '')
+        suffix = ((m.group(2) or m.group(3)) or '').lower()
+        cn = m.group(4) or ''
+        unit_scale = _BIND_SCALE.get(suffix, 1)
+        cn_scale = _BIND_SCALE.get(cn, 1)
+        scale = unit_scale * cn_scale
+        try:
+            value = float(digits) * scale
+        except ValueError:
+            continue
+        has_unit = bool(suffix or cn)
+        if not has_unit:
+            # 括号里的规格定义（L=12, H=768, A=12）是模型结构，不是事实数值。
+            # 只排除"括号内 L=12"这种写法；"BERTBASE (… 110M)" 的 110M 带单位，不受影响。
+            before = text[:m.start()]
+            opens = [i for i in (before.rfind('('), before.rfind('（')) if i >= 0]
+            close_before = max(before.rfind(')'), before.rfind('）'))
+            if opens and max(opens) > close_before:
+                inside = before[max(opens):]
+                if re.search(r'(?:^|[,;\s])[A-Za-z]\s*=\s*$', inside):
+                    continue
+            if _PCT_AFTER.match(text[m.end():]) or _ORDINAL_BEFORE.search(before):
+                continue
+            if re.match(r'\s*(?:th|st|nd|rd)\b', text[m.end():], re.I):
+                continue
+        # 最近的指标词
+        metric = ''
+        best = None
+        for start, end, name in markers:
+            if end <= m.start():
+                dist = m.start() - end
+            elif start >= m.end():
+                dist = start - m.end()
+            else:
+                dist = 0
+            # 同距离优先右侧（"1M steps" 里 steps 在右边）
+            key = (dist, 0 if start >= m.end() else 1)
+            if best is None or key < best[0]:
+                best = (key, name)
+        if best is not None and best[0][0] <= 80:
+            metric = best[1]
+        # adjacent：紧跟在数后面的指标词（"1,000,000 steps" / ""1,000,000 个 epoch""）。
+        # 数字与词之间允许空白与中文量词（个/次/步…），但不允许先出现别的词——
+        # "1,000,000 words over 40 epochs" 的指标是 epochs，不是 steps。
+        adjacent = ''
+        tail = text[m.end():m.end() + 24]
+        stripped = re.sub(r'^[\s=×]*(?:个|次|轮|条|步)?[\s]*', '', tail)
+        for name, pattern in _METRIC_PATTERNS:
+            if pattern.match(stripped):
+                adjacent = name
+                break
+        out.append({'value': value, 'start': m.start(), 'end': m.end(),
+                    'has_unit': has_unit, 'metric': metric, 'adjacent': adjacent})
+    return out
 _VARIANT_WORDS = ('base|large|big|small|medium|tiny|mini|micro|xlarge|xxlarge|xl|xxl')
 _HYPHEN_VARIANT = re.compile(rf'\b[a-z][a-z0-9]*(?:-(?:{_VARIANT_WORDS}))\b', re.I)
 _QUALIFIED_VARIANT = re.compile(
@@ -408,10 +655,23 @@ def _normalize_variant_text(text: str) -> str:
     让后面的变体识别与比较不受书写样式影响（论文原文里是 BERTBASE，模型常写 BERT-base）。"""
     # 全大写紧连写法（BERTBASE / BERTLARGE）拆成 "bert base" 样式；
     # 小写普通词（"bertlarge"、"database"）不动——否则会把普通单词误当变体。
-    text = _COMPACT_VARIANT.sub(lambda m: _split_compact(m.group(0)), text or '')
-    text = text.replace('\n', ' ')
+    text = (text or '').replace('\n', ' ')
+    text = _COMPACT_VARIANT.sub(lambda m: _split_compact(m.group(0)), text)
     text = _PAREN_VARIANT.sub(lambda m: f' {m.group(1).lower()} ', text)
     return text
+
+
+def cut_lowercase(text: str) -> str:
+    """去掉句号后紧跟的小写字母（"…total). schedule" → "…total) schedule"）。
+
+    中文答案/模型混合答案里常写 "BERT (P1): …total). Schedule" 或
+    "…total). schedule — batch size…"。句号被当成句子边界后，"schedule" 开头的
+    ␣s␣ 被 _METRIC_PATTERNS 的 `\\bsteps?\\b` 误配——于是"16 TPU chips total"里的
+    16 被归到 steps，撞上原文的 16 … epochs，判成指标冲突（第四轮实测的
+    "数值 64 的指标对不上：答案写的是 steps、tokens"）。这里只删掉这种误配的
+    句号，不动真正的句末标点（句号后是大写/数字/中文/结尾的保留）。
+    """
+    return re.sub(r'\.(?=\s*[a-z])', '', text or '')
 
 # 分句：句末标点 / 逗号 / 并列连词。归属是"这一句里这个数字跟着谁"，句子太粗会
 # 把 "base 110M, large 340M" 看成同一个主语（那正是要抓的对调反例）。
@@ -477,45 +737,59 @@ def _variant_number_map(text: str) -> dict:
 
 
 def _raw_variant_values(text: str) -> dict:
-    """抽 "变体 → 指标 → 数值"（同一句内），不再是"变体 → 第一个数"。
+    """抽 "(变体, 指标) → 数值"（同一句内），数值绑定到**最近的**变体与指标。
 
-    第三轮复审实测的坑：旧写法只给每个变体保留**第一个**带单位的数。
-    BERT 原文 "BERTBASE … Total Parameters=110M … BERT was trained for 1,000,000 steps"
-    里 base 被配成 110M，答案 "BERT-base was trained for 1M steps" 的 1M 被判"归属对不上"。
-    同一变体在不同指标下本来就有不同数值（参数量 vs 步数 vs 层数），必须按
-    (变体, 指标) 配对——只有**同一指标**下变体之间的数值对调才该拦。
+    第三轮及第四轮复审实测的坑：
+    - 旧写法只给每个变体保留第一个带单位的数，同一变体不同指标（参数量 vs 步数）
+      被混成一条；
+    - 第四轮加入 (变体, 指标) 后，指标用"±40 窗口内按字母序取第一个"，于是
+      "BERT-base was trained for 1M steps and has 110M parameters." 里 1M 被配成
+      (base, params)（params 字母序在 steps 前），与原文 (base, params)=110M 比对
+      → 把正确回答判成归属冲突；
+    - 变体用"下一个变体出现前的所有数都归它"，一句里两个变体时会把数归错主语。
+    现在：每个数值 → 最近的指标词（见 _bind_values）+ 最近的变体词（左变体
+    取紧邻前一个，若右变体更近则取右变体）。"BERT-base has 340M parameters"
+    读作 (base, params)=340M，与原文 (base, params)=110M 冲突 → 拦截。
 
-    返回 {(variant, metric): value}；没有可识别指标的数值不进绑定表。
+    返回 {(variant, metric): value}；没有量级单位（M/k/万…）的数是层数/头数之类，
+    不进绑定表（它们由别的校验管，且绑定表会被同名键覆盖）。
     """
     normalized = _normalize_variant_text(text or '').replace('\n', ' ').replace('/n', ' ')
-    pairs = {}
-    for sentence in re.split(r'[.;]', normalized):
+    pairs: dict[tuple[str, str], float] = {}
+    for sentence in re.split(r'[.;!?。；！？]', normalized):
         if not sentence.strip():
             continue
-        variants = [(m.group(0).lower(), m.start()) for m in
+        # _normalize_variant_text 可能吃掉原文本里的一个空格（"BERTBASE (L=12" →
+        # "bert base (L=12"），导致 pos 与 _bind_values 的偏移差 1——绑定前留一份
+        # 与 _bind_values 完全同口径的归一化文本（它自己也调 _normalize_variant_text，
+        # 幂等，这里不再额外 replace，直接用 sentence）。
+        variants = [(m.group(0).lower(), m.start(), m.end()) for m in
                     re.finditer(rf'\b(?:{_VARIANT_WORDS})\b', sentence, re.I)]
         if not variants:
             continue
-        numbers = []
-        for m in re.finditer(r'(\d+(?:\.\d+)?)\s*(?:(billion|million|thousand|k|m|b)(?![a-z]))?',
-                             sentence, re.I):
-            unit = (m.group(2) or '').lower()
-            scale = {'billion': 1e9, 'b': 1e9, 'million': 1e6, 'm': 1e6, 'thousand': 1e3, 'k': 1e3}.get(unit, 1)
-            # 数值的指标 = 它前后 ±40 字符内最近的指标词；没认出来就用 '__any__'
-            metrics = _metrics_near(sentence, str(int(float(m.group(1)) * scale)), window=40) if unit \
-                else _metrics_near(sentence, str(int(float(m.group(1)))), window=40)
-            metric = sorted(metrics)[0] if metrics else ''
-            numbers.append((float(m.group(1)) * scale, bool(unit), m.start(), m.end(), metric))
-        for index, (variant, pos) in enumerate(variants):
-            end = variants[index + 1][1] if index + 1 < len(variants) else len(sentence)
-            for value, has_unit, mpos, _mend, metric in numbers:
-                if not (pos < mpos < end):
+        for number in _bind_values(sentence):
+            if not number['has_unit']:
+                continue
+            value, mpos, mend = number['value'], number['start'], number['end']
+            # 变体绑定：**取该数值左侧最近的变体**（兄弟子句的规则）。
+            # 不取右侧：同一句并列两个变体时 "BERTBASE (…110M) and BERTLARGE (…340M)"
+            # 的 110M 右侧紧挨着 large（距 12）而左侧 base 距 38，按最近会配错。
+            # 只有在左边没有变体时（"110M is the size of the base model"）才看右侧——
+            # 那是"数值→变体"的倒装写法，右侧变体算数。
+            left = [v for v in variants if v[2] <= mpos]
+            if left:
+                variant = left[-1][0]
+                if mpos - left[-1][2] > 200:
                     continue
-                if not has_unit:
+            else:
+                right = [v for v in variants if v[1] >= mend]
+                if not right or right[0][1] - mend > 60:
                     continue
-                key = (variant, metric or '__any__')
-                if key not in pairs:
-                    pairs[key] = value
+                variant = right[0][0]
+            metric = number['metric'] or '__any__'
+            key = (variant, metric)
+            if key not in pairs:
+                pairs[key] = value
     return pairs
 
 
@@ -539,15 +813,23 @@ def _metrics_near(sentence: str, number: str, window: int = 60) -> set:
 def attribution_conflict(answer: str, pool: str) -> str:
     """答案与原文对同一数值绑定的指标/变体不一致时返回拒绝理由，否则返回空串。
 
-    两层判据：
-    A. 变体-数值绑定：把原文与答案各自按出现顺序配成 {变体: 数值}；
+    两层判据（第四轮复审把旧的"整句指标求交/最近指标逐数比对"收窄为只用 A）：
+    A. 变体-数值绑定：{(变体, 指标): 数值}（按字符位置：数值 → 左侧最近变体）。
        答案给某变体配的数值，若原文里该变体明确配了**别的**数值 → 拒绝。
-       例："BERT-base has 340M parameters"（原文 BERTBASE=110M、BERTLARGE=340M）
-       旧实现按"分句里出现过哪些变体"比集合，两变体同句时必放行；按绑定比才拦得住。
-    B. 指标绑定：数字是 steps 还是 epochs（分句内比较）。
+       这是唯一被实测证明有区分度的判据：BERT-base 110M / BERT-large 340M 对调、
+       "1,000,000 epochs" 冒充 "1,000,000 steps" 都由它拦。
+    B. 已移除（曾加过又被实测推翻）：
+       - 按"数值 → 最近指标词"逐数比：对比类答案里 "…(16 TPU chips total). Schedule
+         — batch size … 128,000 tokens … 1,000,000 steps" 会把 16/64/256/512 都绑到
+         下一个指标词（steps/tokens）上，撞上原文同数值的 epochs，把一份完全正确的
+         对比答案连拒三次；
+       - "未带变体的数值"不参与指标比对（原文里 BERT 的 40 epochs 属于整篇模型、
+         不在任何变体之后），所以不会把 "40 epochs" 错配到 "40 steps"。
+    不靠"Naked numbers"兜底的部分（数值是否在原文、设备单位、链接、中文专名）
+    仍由 critic 的其它分支负责。
     """
-    answer_text = _normalize_variant_text(answer or '')
-    pool_text = pool or ''
+    answer_text = _normalize_variant_text(cut_lowercase(answer or ''))
+    pool_text = cut_lowercase(pool or '')
     # A. 变体-数值绑定，且只在**同一指标**下比较（参数量 vs 步数 不是一件事）。
     #    键 = (variant, metric)。答案 (base, params)=1M 只有原文 (base, params)=110M
     #    存在时才比较；原文根本没写「base 的步数」→ 不拦。
@@ -565,45 +847,35 @@ def attribution_conflict(answer: str, pool: str) -> str:
             label = '' if metric == '__any__' else f'的{metric}'
             return (f'变体 {variant}{label} 在原文里的数值是 {e_value:g}，'
                     f'答案给的是 {a_value:g}——归属对不上')
-    # B. 指标绑定（steps vs epochs 等）
-    clauses = [part for part in _CLAUSE_SPLIT.split(pool_text) if part and part.strip()]
-    for sentence in _CLAUSE_SPLIT.split(answer_text):
-        if not sentence or not sentence.strip():
+    # B. 指标绑定：整份答案里对同一个数只给出一种**紧贴指标**（"1,000,000 steps" /
+    #    "1,000,000 epochs"），而原文里这个数**全部**出现处紧贴的指标都不是它 → 拦。
+    #    这里用"紧贴"（词紧跟在数后面 1~2 个 token 内）：原文块被截断时（"…approximately 40"
+    #    块尾截断后紧跟着的 steps 来自上文），"最近指标"会把原文的 40 误绑到 steps；
+    #    紧贴口径下它不构成绑定，只有原本就是 "1,000,000 steps" 这种写法才拦。
+    #    被拦的正是实测反例：答案写 "1,000,000 epochs"，原文是 "1,000,000 steps"。
+    a_adj, e_adj = {}, {}
+    for number in _bind_values(cut_lowercase(answer_text)):
+        metric = number.get('adjacent')
+        if metric:
+            value = _fmt_value(number['value'])
+            a_adj.setdefault(value, set()).add(metric)
+    for number in _bind_values(cut_lowercase(pool_text)):
+        metric = number.get('adjacent')
+        if metric:
+            e_adj.setdefault(_fmt_value(number['value']), set()).add(metric)
+    for value, metrics in a_adj.items():
+        if len(metrics) != 1 or value not in e_adj:
             continue
-        a_numbers = numbers_in(sentence)
-        if not a_numbers:
-            continue
-        a_variants = variants_in(sentence)
-        for number in sorted(a_numbers):
-            related = [part for part in clauses if number in numbers_in(part)]
-            if not related:
-                continue  # 数值本身不在池里 → 前面的 naked 检查已经处理
-            # 指标只在"与这个数值的绑定"上比，而不是整句里出现过的所有指标。
-            # 反例（新用例）：表格行 "12 layers | 12M params" 的答案句
-            # "ALBERT-base has 12 layers and 12M params" 整句同时含 layers 和 params，
-            # 拿整句指标集去和原文的 {layers} 比就判"归属对不上"，把正确答案打回。
-            # 判据：取答案里**离这个数值最近的指标词**（左右各 60 字符窗口），
-            # 原文侧取该数值所在分句的指标词；两者有交集才算对上。
-            local_a = _metrics_near(sentence, number)
-            satisfied = False
-            mismatch = []
-            for part in related:
-                e_metrics = metrics_in(part)
-                e_variants = variants_in(part)
-                if local_a and e_metrics and not (local_a & e_metrics):
-                    mismatch.append(f'原文同一数值对应的是 {"、".join(sorted(e_metrics))}，'
-                                    f'答案写成了 {"、".join(sorted(local_a))}')
-                    continue
-                if a_variants and e_variants and not (a_variants & e_variants):
-                    mismatch.append(f'原文把该数值绑在 {"/".join(sorted(e_variants))} 上，'
-                                    f'与答案里的 {"/".join(sorted(a_variants))} 不一致')
-                    continue
-                satisfied = True
-                break
-            if not satisfied:
-                detail = '；'.join(dict.fromkeys(mismatch)) or '原文里该数值的归属与答案不一致'
-                return f'数值 {number} 的归属对不上：{detail}'
+        metric = next(iter(metrics))
+        if metric not in e_adj[value]:
+            return (f'数值 {value} 的指标对不上：答案写的是 {metric}，'
+                    f'原文写的是 {"、".join(sorted(e_adj[value]))}')
     return ''
+
+
+def _fmt_value(value: float) -> str:
+    """数值格式化成 numbers_in 的规范形式（整数去掉 .0）。"""
+    return str(int(value)) if value == int(value) else str(value)
 
 
 def _normalize_url(token: str) -> str:
@@ -663,12 +935,23 @@ def best_sentence(text: str, question: str) -> str:
     模型看到开头是 'https://github.com/...' 就容易整段跳过，
     于是转去查表格、反复重试直到预算耗尽（实测发生）。
     把关键句单独摆出来，等于替它做了"这段哪句重要"的定位。
+
+    第四轮复审：旧实现只抽英文单词，纯中文问题一个锚词都没有，
+    只能靠"含数字 +2"把这些阈值句（50% / 15% / ≤512 tokens）挑出来当 hint，
+    真正的 "1,000,000 steps" 反而落选。中文题按中英检索词映射取锚词，
+    并对"变体词 + 指标词"同句的句子加权——那是跨文献题的答案句。
     """
     text = ' '.join((text or '').split())
     if not text:
         return ''
-    words = [w.lower() for w in re.findall(r'[A-Za-z]{3,}', question)]
-    sentences = re.split(r'(?<=[.;:!?])\s+', text)
+    words = anchor_terms(question)
+    variant_words = re.compile(r'(?<![A-Za-z])(?:base|big|large|small|medium|tiny)(?![A-Za-z])', re.I)
+    metric_words = re.compile(
+        r'\b(?:steps?|parameters?|params?|layers?|heads?|epochs?|tokens?|hours?|days?|minutes?|'
+        r'gpus?|tpus?|chips?|gpuhours?)\b', re.I)
+    sentences = [s for s in re.split(r'(?<=[.!?;])\s+', text) if s]
+    if len(sentences) <= 1:
+        sentences = [s for s in re.split(r'(?<=[.;:!?])\s+', text) if s]
     best, best_score = '', 0.0
     for sentence in sentences:
         low = sentence.lower()
@@ -678,12 +961,181 @@ def best_sentence(text: str, question: str) -> str:
             score += 2.0
         if re.search(r'[A-Z]\s*=\s*\d', sentence):
             score += 2.0          # 'L=12' 这种符号定义，最强信号
+        # 变体词 + 指标词 + 数值同句：这就是"某型号的步数/参数量/硬件"的答案句。
+        # 比孤立的百分比阈值句信息量大得多，单独加一档。
+        if re.search(r'\d', sentence) and variant_words.search(sentence) and metric_words.search(sentence):
+            score += 5.0
         # 整句都是链接/脚注的，几乎不可能是答案
         if low.count('http') >= 1 and len(re.findall(r'[a-z]{4,}', low)) < 20:
             score -= 3.0
+        # 同分取靠前的一句（原文顺序更连贯）
         if score > best_score:
             best, best_score = sentence, score
     return best[:260] if best_score > 0 else ''
+
+
+def _fact_score(text: str, question: str) -> float:
+    """一条证据对当前问题的"事实密度"：锚词命中 + 数值 + 变体/指标/设备词同现。"""
+    if not text:
+        return 0.0
+    lowered = text.lower()
+    score = float(sum(1 for w in anchor_terms(question) if w in lowered))
+    if re.search(r'\d', text):
+        score += 1.5
+    if re.search(r'[A-Z]\s*=\s*\d', text):
+        score += 1.0
+    if re.search(r'(?<![A-Za-z])(?:base|big|large|small|medium|tiny)(?![A-Za-z])', lowered) \
+            and re.search(r'\d', text):
+        score += 2.0
+    if re.search(r'\b(?:gpus?|tpus?|chips?|steps?|parameters?|params?|layers?|heads?|epochs?)\b', lowered):
+        score += 1.0
+    return score
+
+
+# 对比表字段 → 中文/英文常用关键词：key_facts 里给每条已核实摘录标出它覆盖了题面的哪个概念，
+# 并补一句"读者可能怎么问它"，让中文题也能一眼对上号。
+_FIELD_WORDS = {
+    'hardware': ('硬件', 'GPU', 'TPU', '训练硬件'),
+    'schedule': ('步数', '时长', 'steps', '训练步数', '训练耗时'),
+    'parameters': ('参数', '参数量', 'parameters'),
+    'context': ('上下文', '序列长度', 'context'),
+    'architecture': ('结构', '层数', 'architecture'),
+    'optimizer': ('优化器', 'optimizer'),
+    'objective': ('训练目标', 'objective'),
+    'data': ('数据', 'data'),
+    'layer_norm': ('归一化', 'layer norm'),
+    'metrics': ('指标', 'metric'),
+    'energy': ('能耗', 'energy'),
+}
+
+# 事实句截取长度：至少 600，够装下 "BERTBASE … 1,000,000 steps …" 这样的长句
+KEY_FACT_CHARS = 600
+
+
+def _clip_sentence(text: str, limit: int = KEY_FACT_CHARS) -> str:
+    """把一条事实原文剪成 ≤limit 的句子：先按句子切，优先保留含数值与变体词的句。"""
+    text = ' '.join((text or '').split())
+    if len(text) <= limit:
+        return text
+    sentences = [s for s in re.split(r'(?<=[.!?])\s+', text) if s]
+    if len(sentences) <= 1:
+        return text[:limit]
+    numeric = [s for s in sentences if re.search(r'\d', s)]
+    rest = [s for s in sentences if s not in numeric]
+    picked, total = [], 0
+    for sentence in numeric + rest:
+        if total + len(sentence) + 1 > limit:
+            continue
+        picked.append(sentence)
+        total += len(sentence) + 1
+    return ' '.join(picked) or text[:limit]
+
+
+def build_key_facts(comparison: dict | None, evidence: list, question: str) -> list[dict]:
+    """把结构化对比表里**已核实**的每条摘录，压成模型必读的事实行。
+
+    需求来源（第四轮复审 P0）：对比表在前端可见，并不代表模型拿到了同样的信息。
+    表格单元格里的原文要经过 payload 的通用截断（trim）+ 单条 420 字上限 +
+    分组摘要只取前 4 条，证据一多，"1,000,000 steps" / "300,000 steps" 就被
+    裁掉，模型于是回答"BERT 未报告训练步数"。这些事实已经在表格里核过原文，
+    不应该再走通用截断。
+
+    返回 [{ref, document_id, field, field_cn, claim, sentence, page}]：
+      - claim：单元格摘要（结构化值，如 "1,000,000 steps"）
+      - sentence：原文里那句事实（含数值 + 变体/指标词），≤KEY_FACT_CHARS
+      - ref / page：证据编号与页码，模型可据此写 refs
+    去重：同一 (document_id, sentence 前 80 字) 只留一条。
+    """
+    if not isinstance(comparison, dict) or not comparison.get('rows'):
+        return []
+    by_source = {}
+    for index, item in enumerate(evidence or [], 1):
+        source = item.get('id') or item.get('block_id')
+        if source:
+            by_source.setdefault(str(source), f'P{index}')
+    papers = comparison.get('papers') or []
+    titles = []
+    for p in papers:
+        title = (p.get('title') or '').strip()
+        for suffix in ('Pre-training of Deep Bidirectional Transformers for Language Understanding',
+                       'Pre-training of Deep Bidirectional', 'Attention Is All You Need'):
+            if suffix in title:
+                title = title.split(suffix)[0].strip(' :：-') or p.get('id')
+        titles.append(title[:48] if title else (p.get('id') or ''))
+    paper_names = {p.get('id'): titles[i] if i < len(titles) else p.get('id')
+                   for i, p in enumerate(papers)}
+    facts, seen = [], set()
+    for row in comparison.get('rows') or []:
+        key = row.get('key') or ''
+        cn = '、'.join(_FIELD_WORDS.get(key, (row.get('label') or key,)))
+        for cell in row.get('cells') or []:
+            doc = cell.get('document_id') or ''
+            name = paper_names.get(doc, doc)
+            excerpts = [ex for ex in (cell.get('excerpts') or []) if isinstance(ex, dict)]
+            added_any = False
+            for ex in excerpts:
+                if ex.get('status') != 'verified_excerpt':
+                    continue
+                source = str(ex.get('source_id') or cell.get('source_id') or '')
+                ref = by_source.get(source) or by_source.get(str(cell.get('source_id') or ''))
+                if not ref:
+                    continue
+                quote = ex.get('quote') or cell.get('quote') or ''
+                display = (ex.get('display') or '').strip()
+                label = (ex.get('label') or '').strip()
+                sentence = _clip_sentence(quote)
+                sig = (doc, key, label, sentence[:80])
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                facts.append({
+                    'ref': ref, 'document_id': doc, 'paper': name, 'field': key, 'field_cn': cn,
+                    'label': label or cn,
+                    'claim': display or (label or cn),
+                    'sentence': sentence,
+                    'page': None,
+                })
+                added_any = True
+            top_quote = (cell.get('quote') or '').strip()
+            source = str(cell.get('source_id') or '')
+            ref = by_source.get(source)
+            if top_quote and ref and cell.get('status') in ('verified_excerpt', 'cited_summary', 'partial'):
+                sentence = _clip_sentence(top_quote)
+                sig = (doc, key, '__top__', sentence[:80])
+                if sig not in seen:
+                    seen.add(sig)
+                    facts.append({
+                        'ref': ref, 'document_id': doc, 'paper': name, 'field': key, 'field_cn': cn,
+                        'label': (row.get('label') or key), 'claim': sentence[:160],
+                        'sentence': sentence, 'page': None,
+                    })
+                    added_any = True
+            if not added_any and cell.get('status') == 'missing':
+                facts.append({
+                    'ref': '', 'document_id': doc, 'paper': name, 'field': key, 'field_cn': cn,
+                    'label': (row.get('label') or key), 'claim': '未找到',
+                    'sentence': '', 'page': None, 'missing': True,
+                })
+    # 页码：从对应的原始证据里补上
+    for fact in facts:
+        if fact.get('ref'):
+            index = int(fact['ref'][1:]) - 1
+            if 0 <= index < len(evidence or []):
+                fact['page'] = (evidence[index] or {}).get('page')
+    # 题面相关的排在前面：题面锚词 / 字段中文词命中越多越靠前
+    q_terms = set(anchor_terms(question))
+    q_text = (question or '').lower()
+
+    def rank(fact):
+        blob = f"{fact.get('field_cn', '')} {fact.get('field', '')} {fact.get('claim', '')} {fact.get('sentence', '')}".lower()
+        score = sum(1 for t in q_terms if t in blob)
+        if fact.get('field_cn') and any(w and w in q_text for w in re.split('[、]', fact['field_cn'])):
+            score += 3
+        if fact.get('sentence'):
+            score += 2
+        return -score
+    facts.sort(key=rank)
+    return facts
 
 
 class AgentRun:
@@ -704,6 +1156,9 @@ class AgentRun:
         # 还是模型凭空指定的"——这是"路径由环境决定"最硬的那条证据。
         self._last_output = ''
         self._last_query = ''
+        # 工具返回的标注：证据 id → 工具生成时给出的提示（如 compare_papers 的"对应 P 编号"
+        # 与字段名）。用于给对比表 key_facts 标 ref；工具执行时由 run() 记录。
+        self._ref_facts: dict[str, dict] = {}
         self._known_docs = set(self.document_ids)
         self._initial_docs = set(self.document_ids)   # 本次任务开始时就能检索的论文
         # 入口护栏：请求本身越过学术诚信边界时先说明，再照常作答。
@@ -753,9 +1208,17 @@ class AgentRun:
             groups.setdefault(doc, []).append({'ref': f'P{index}',
                                                'section': item.get('section'),
                                                'page': item.get('page'),
+                                               'hint': best_sentence(item.get('text', ''), self.question) or None,
                                                'text': trim(item.get('text', ''), 500,
                                                             anchor=self.question)})
-        return [{'document_id': doc, 'evidence': items[:4]} for doc, items in groups.items()]
+        # 每篇最多 4 条：但对比类证据（多字段证据 + 汇总）会先把 1,000,000 steps 那条
+        # 挤出去（第四轮实测）。这里改为按"是否含答案句"把含关键事实（命中题面锚词 +
+        # 数值 + 变体/指标词）的条目排在前面，再取前 4 条——分组摘要不再是无脑的前 4 条。
+        out = []
+        for doc, items in groups.items():
+            ranked = sorted(items, key=lambda it: -_fact_score(it.get('text') or '', self.question))
+            out.append({'document_id': doc, 'evidence': ranked[:4]})
+        return out
 
     @staticmethod
     def _is_negative_answer(answer: str) -> bool:
@@ -1004,22 +1467,41 @@ class AgentRun:
             effects.append('没有取到新证据')
         return f'{friendly}｜{trigger}' if trigger else friendly, '；'.join(effects)
 
+    def key_facts(self) -> list[dict]:
+        """对比表里已核实的原文事实（见 build_key_facts）。没有对比表时返回空表。"""
+        return build_key_facts(self.state.comparison, self.state.evidence, self.question)
+
     def payload(self):
+        # 跨论文证据较多时单条收窄，但**不能**把答题句裁掉：trim 的锚词已按中英映射
+        # 展开，这里给 600 字——实测 420 字时 "1,000,000 steps" 的句子常被整句丢弃。
+        per_item = 420 if len(self.state.evidence) > 12 else (600 if len(self.state.evidence) > 6
+                                                               else TOOL_RESULT_CHARS)
+        evidence_payload = []
+        for i, e in enumerate(self.state.evidence, 1):
+            item = {'ref': f'P{i}', 'document_id': e.get('document_id'), 'section': e.get('section'),
+                    'page': e.get('page'),
+                    # 关键句单列：模型容易跳过"开头是脚注链接"的段落，把重要那句摆到前面
+                    'hint': best_sentence(e.get('text', ''), self.question) or None,
+                    'text': trim(e.get('text', ''), per_item, anchor=self.question)}
+            meta = self._ref_facts.get(str(e.get('id') or e.get('block_id') or ''))
+            if meta:
+                # 对比工具生成的证据：标出它来自哪一篇/哪个字段，模型写 key_facts 时
+                # 不用自己在 20 条里猜"P12 是哪篇的哪一格"。
+                item['paper'] = meta.get('paper')
+                item['field'] = meta.get('field')
+            evidence_payload.append(item)
+        facts = self.key_facts()
         return {
             'question': self.question,
             'step': len(self.state.steps) + 1,
             # 显式给出证据条数：实测模型会误判"上一轮没有证据"，导致无谓重复检索
             'evidence_count': len(self.state.evidence),
+            # 对比题必读：表格里已核实的事实（原文 + 页码 + 证据编号），不经过通用截断。
+            # 模型回答时必须优先使用这里的值，并引用对应的 ref。
+            'key_facts': facts or None,
             # 每篇论文的 id 要显式给出，否则模型会把证据编号 P1 当成 document_id
             'documents': [{'document_id': d, 'ref': f'D{i}'} for i, d in enumerate(self.document_ids, 1)],
-            'evidence': [{'ref': f'P{i}', 'document_id': e.get('document_id'), 'section': e.get('section'),
-                          'page': e.get('page'),
-                          # 关键句单列：模型容易跳过"开头是脚注链接"的段落，把重要那句摆到前面
-                          'hint': best_sentence(e.get('text', ''), self.question) or None,
-                          # 跨论文时证据条数翻倍，单条要相应收窄，否则模型只读到一半就放弃
-                          'text': trim(e.get('text', ''), 420 if len(self.state.evidence) > 6
-                                       else TOOL_RESULT_CHARS, anchor=self.question)}
-                         for i, e in enumerate(self.state.evidence, 1)],
+            'evidence': evidence_payload,
             # 多篇时额外给一份按论文分组的摘要：模型不必自己在 8 条里筛归属，
             # 直接看到"这篇有什么、那篇有什么"，实测能把空答案率从 1/3 降到接近 0。
             'by_document': self.by_document() if len(self.document_ids) > 1 else None,
@@ -1443,6 +1925,15 @@ class AgentRun:
             if isinstance(comparison, dict) and comparison.get('rows'):
                 self._merge_sources(comparison.pop('sources', None) or {})
                 self.state.comparison = comparison
+                # 给对比工具生成的证据打上"哪篇论文/哪个字段"的标注，模型写 key_facts
+                # 时不必在几十条证据里猜 P 编号属于谁。
+                paper_titles = {p.get('id'): (p.get('title') or '')[:48]
+                                for p in (comparison.get('papers') or [])}
+                for item in new_items:
+                    if isinstance(item, dict) and item.get('kind') == 'comparison_table':
+                        doc = item.get('document_id') or ''
+                        self._ref_facts[str(item.get('id') or '')] = {
+                            'paper': paper_titles.get(doc, doc), 'field': '对比证据'}
             # 脉络同理：开放问题原句与"谁引用了它"要给前端画出来，
             # 不能只活在交给模型的那段文字里。
             lineage = result.get('lineage')

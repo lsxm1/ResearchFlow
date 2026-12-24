@@ -913,17 +913,36 @@ def build(documents, citers, limit=40):
     rechecked = sum(1 for idea in ideas if idea['verdict'] in ('solved', 'partial')
                     and idea['solved_by'] and idea['solved_by'][0].get('checked_by') == 'model')
     mode = ('words+model' if recheck_enabled() else 'words')
+    # 第四轮复审：把「回应了同一个问题」与「实现了指定方法」分开说。
+    # 线上两条真实否决（BERT 单向性→GPT-3 few-shot、Longformer 滑动窗口→Fastformer 加性注意力）
+    # 都是"后继论文碰了同一主题、但用的是另一种机制"——旧判据写"已被解决"把两件事
+    # 混成了一件。现在：语义上的"是否解决"仍由判断给出（solved 需要真做出这条方向，
+    # 不只是主题相邻）；未被模型复核的词面命中一律只当「候选回应」，不当结论。
+    # 面板 0 solved 不是缺陷：真实库里本来就没有"后继把这条方向做掉"的硬证据，
+    # 严谨的否决过程本身就是可以展示的价值。
     return {
         'ideas': ideas,
         'summary': {'raw': total, 'clustered': clustered, 'deduped': len(ideas),
                     'shown': len(ideas), 'hidden': clustered - len(ideas),
                     'merged': merged, 'by_model': rechecked,
+                    'unverified_candidates': sum(1 for idea in ideas
+                                                 if idea['verdict'] == 'solved'
+                                                 and idea['solved_by']
+                                                 and idea['solved_by'][0].get('checked_by') == 'words-unverified'),
+                    'word_hits': sum(1 for idea in ideas
+                                     if idea['verdict'] in ('solved', 'partial')
+                                     and idea['solved_by']
+                                     and idea['solved_by'][0].get('checked_by') in ('words', 'words-unverified')),
+                    'model_rejected': sum(1 for idea in ideas if idea.get('model_rejected')),
                     'checks_left': max(0, budget['left']), **counts},
-        'method': ('词面判据 + arXiv 时间线：共用 ≥3 个实词且有共享短语的成果句才算"已解决"；'
-                   '词面找不到时再用模型在候选句里复核（模型只选编号，原文与页码由本地给出）。'
-                   '每条结论都带提出句与成果句原文，可人工推翻。')
+        'method': ('判定口径：区分「后续研究回应了同一个问题」与「后续研究实现了指定方法」——'
+                   '只有后者才算「已被解决」。词面判据 + arXiv 时间线：共用 ≥3 个实词且有共享短语的成果句'
+                   '只是候选；模型复核确认（模型只选编号，原文与页码由本地给出）才算已解决，'
+                   '模型高置信度否决的降为「无法判定」并保留否决理由（如"主题相近但机制不同"）。'
+                   '词面命中但未经复核的只显示为「候选回应」。每条结论都带提出句与成果句原文，可人工推翻。')
                   if mode == 'words+model' else
-                  ('词面判据 + arXiv 时间线：共用 ≥3 个实词且有共享短语的成果句才算"已解决"；'
-                   '模型复核已关闭，判定完全离线，改写类后续工作可能判不出。'
-                   '每条结论都带提出句与成果句原文，可人工推翻。'),
+                  ('判定口径：区分「后续研究回应了同一个问题」与「后续研究实现了指定方法」，两者都计入，但后者才标「已被解决」。'
+                   '词面判据 + arXiv 时间线：共用 ≥3 个实词且有共享短语的成果句只是候选，'
+                   '模型复核已关闭（离线判定），因此词面命中一律显示为「候选回应」，不当作已解决；'
+                   '改写类后续工作可能判不出。每条结论都带提出句与成果句原文，可人工推翻。'),
     }

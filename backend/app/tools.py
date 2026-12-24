@@ -463,9 +463,29 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             # findings 是增强项（跨论文结论），取不到不应让整张表作废
             findings = []
         summary = '\n'.join(lines) or '没有取到任何字段'
+        # 格子里已核实的值（含复合字段的训练步数/耗时）单独列成简短摘要：
+        # 这个列表是给模型读的，`_cell_parts` 已经覆盖了三层（顶层 quote → excerpts
+        # 的 display → excerpts 的 quote）。旧实现只把 excerpt 放进原子池供裁判用，
+        # 模型拿到的是被通用截断后的正文，结果"表里有 1,000,000、模型说原文未报告"。
+        value_lines = []
+        for row in cells:
+            parts = []
+            for cell in row['cells']:
+                name = titles[cell['document_id']]
+                verified = [item.get('display') or (item.get('quote') or '')[:80]
+                            for item in (cell.get('excerpts') or [])
+                            if isinstance(item, dict) and item.get('status') == 'verified_excerpt']
+                if not verified:
+                    continue
+                parts.append(f"{name}: " + '；'.join(dict.fromkeys(v for v in verified if v)))
+            if parts:
+                value_lines.append(f"[{row['key']}] " + ' || '.join(parts))
+        cmp_text = '结构化对比结果：\n' + summary
+        if value_lines:
+            cmp_text += '\n\n已核实字段摘要（原文值，可直接引用；缺失的字段未列出）：\n' + '\n'.join(value_lines)
         return {'evidence': [*ev, {'id': 'cmp-summary', 'document_id': '', 'page': 0, 'section': None,
                                     'kind': 'comparison_summary', 'source': 'comparison',
-                                    'text': '结构化对比结果：\n' + summary}],
+                                    'text': cmp_text}],
                 'comparison': {'papers': columns, 'rows': cells, 'findings': findings,
                                'sources': sources},
                 'degraded': None if lines else '没有任何字段取到证据'}

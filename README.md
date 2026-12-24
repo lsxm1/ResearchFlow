@@ -97,7 +97,7 @@ RF_MODEL_API_KEY=sk-...
 ## 验证
 
 ```bash
-# 后端回归（326 项，约 40 秒）
+# 后端回归（338 项，约 15 秒）
 python -m unittest discover -s backend/tests -p "test_*.py"
 
 # 代码规范
@@ -117,12 +117,13 @@ RF_DATA_DIR=data_test python scripts/evaluate_agent_value.py --mode agent
 RF_DATA_DIR=data_test python scripts/measure_lookup_cost.py
 ```
 
-当前状态：**326 项通过（6 skip，约 40 秒）**、ruff 全绿、官方用例 12/12；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
+当前状态：**338 项通过（6 skip，约 15 秒）**、ruff 全绿、官方用例 12/12；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
 
 ### 实验与审计记录
 
 - [`docs/实验_图谱指标外部效度.md`](docs/实验_图谱指标外部效度.md)：库内中心性能否反映学术界真实地位。结果 ρ(入度)=0.557、ρ(PageRank)=0.543、ρ(介数)=0.388 —— 局部图带信息但只是中等强度，介数在 20 节点规模下噪声过大。**这个结果部分否定了我们自己的设计**：PageRank 相对入度没有优势，所以"基石"判定用两者互证，介数只用于识别 bridge。
 - [`docs/实验_Agent价值对照.md`](docs/实验_Agent价值对照.md)：12-24 复核轮（题面/判分/基线公平化后）基线 12/12 vs Agent 12/12 打平，Agent 平均 2.1 步 / 5.0 s、基线 1 次调用 / 1.7 s；语义后端 bge-small 与 LSA 均 12/12。
+- [`docs/实验_复杂任务Agent对照.md`](docs/实验_复杂任务Agent对照.md)：8 道稍复杂题（多文献联合/错误前提/无证据拒答/多步补充检索）12-24 整改后重跑：基线 6/8 vs Agent 7/8，Agent 平均 3.5 步 / 5.5 s、基线 1.0 步 / 1.2 s；两组唯一都没过的 S1 如实记录。逐题表与总数同源（取自缓存 `ok` 字段）。
 - [`docs/实验_定位成本与耗时.md`](docs/实验_定位成本与耗时.md)：12 道事实题，不用系统需逐页确认中位 3 页、合计 76 页；系统命中 10/12、每题 1 个锚点页、中位 3.1 秒。
 - [`docs/Prompt审计记录.md`](docs/Prompt审计记录.md)：9 处模型调用点、决策提示词 19 条规则逐条溯源、输出格式四道防线与护栏清单。
 - [`docs/官方用例回归报告.md`](docs/官方用例回归报告.md)：3.1/3.2/3.3 逐条给"官方要什么 / 实测是什么"。

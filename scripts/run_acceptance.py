@@ -16,6 +16,7 @@
 默认不调用大模型（问答类标 SKIP），因为演示现场未必有网；加 --with-model 才跑。
 """
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
@@ -195,8 +196,54 @@ def case_single_qa(report, client, with_model):
                task['status'] == 'completed' and len(anchored) > 0)
 
 
+def _answer_says_missing(answer: str) -> str:
+    """答案里"某篇论文没有报告 X"的否定表述（含更宽的中文/英文说法）。
+
+    第四轮复审实测：线上失败回答写的是"BERT 原文未给出训练步数…未区分 base/big 的步数"，
+    旧断言只认"未报告/未提及/not report"，于是把这条放过去了。这里覆盖
+    "未给出/没有给出/未说明/未区分/没有提供/未列出/未披露/不负…"等常见说法。
+    """
+    text = (answer or '').lower()
+    patterns = (
+        '未报告', '未提及', '未给出', '未说明', '未区分', '未提供', '未列出', '未披露', '未包含',
+        '没有报告', '没有给出', '没有提及', '没有说明', '没有提供', '没有找到', '未找到',
+        '不含', '未记载', '未写明', '未标注', '未交代', '无从', '没有明确',
+        'not report', 'not mention', 'not provide', 'not state', 'not give', 'not specify',
+        'does not report', 'does not mention', 'does not provide', 'does not state',
+        'does not specify', 'does not give', 'no mention', 'no information', 'not available',
+        'not disclosed', 'not included', 'not found', 'cannot find', 'could not find',
+        '未 report', 'not listed',
+    )
+    for p in patterns:
+        if p in text:
+            return p
+    return ''
+
+
+def _answer_mentions(answer: str, token: str) -> bool:
+    """答案是否把某个关键事实写出来（数字支持 1,000,000 / 1M / 百万 / 100万 等写法）。"""
+    text = (answer or '').lower().replace(',', '').replace('，', '').replace(' ', '')
+    for form in token:
+        if form.isdigit():
+            # 带边界：1000000 不能靠 10000000 命中
+            if re.search(rf'(?<![\d.]){form}(?![\d.])', text):
+                return True
+        elif form in text:
+            return True
+    return False
+
+
 def case_comparison(report, client, with_model):
-    """3.3 多篇对比：逐字段成表，缺项写"未找到"而不是编。"""
+    """3.3 多篇对比：逐字段成表，缺项写"未找到"而不是编。
+
+    第四轮复审把判据从"表格有 1,000,000 且答案没写未报告"收紧为：
+    1) 任务正常作答（completed 且有非空 claims）——agent_no_answer 时 claims 为空，
+       旧实现把空串当"没有否定词"直接放行；
+    2) 表格里 BERT 的训练步数 1,000,000 与 TPU 硬件都在；
+    3) 答案的每一条 claim 都要**正向写出**关键数字（100,000 / 300,000 / 1,000,000 步、
+       P100、TPU），并引用到证据；
+    4) 答案任何地方不得出现"某篇未报告/未给出 X"这类否定表述。
+    """
     if not with_model:
         report.add('3.3 多篇跨文献对比', '返回结构化对比表',
                    '未启用（加 --with-model 才跑）', False, skipped=True)
@@ -210,24 +257,43 @@ def case_comparison(report, client, with_model):
         'question': 'Compare the training hardware and schedule of these papers.',
         'document_ids': [d['id'] for d in docs]})
     task = wait_task(client, created.json()['id'])
-    table = (task.get('result') or {}).get('comparison') or {}
+    result = task.get('result') or {}
+    table = result.get('comparison') or {}
     rows = table.get('rows') or []
-    # 第三轮复审：只查 status+行数会放过"表格有 1,000,000 但自然语言答案说原文未报告"的翻车。
-    # 增加实质断言：表格里 BERT 的训练步数（1,000,000）与硬件（TPU）被取到，
-    # 且最终答案没有把「BERT 未报告」这种错话当结论。
-    claims = (task.get('result') or {}).get('claims') or []
+    claims = [c for c in (result.get('claims') or []) if str(c.get('text') or '').strip()]
     answer = ' '.join(str(c.get('text') or '') for c in claims)
     bert_id = next((d['id'] for d in docs if d['id'] == find_doc('BERT')['id']), None)
     schedule = next((row for row in rows if row.get('key') == 'schedule'), None)
     bert_cell = next((cell for cell in (schedule or {}).get('cells', [])
                       if cell.get('document_id') == bert_id), None)
-    cell_text = str(bert_cell or '')
-    table_ok = ('1000000' in cell_text.replace(',', '')) or ('1,000,000' in cell_text)
-    answer_says_missing = ('bert' in answer.lower() and
-                           ('未报告' in answer or '未提及' in answer or 'not report' in answer.lower()))
-    detail = f"status={task['status']}, 对比行 {len(rows)}, 表格含 BERT 1,000,000={table_ok}"
-    ok = (task['status'] == 'completed' and len(rows) >= 2 and table_ok and not answer_says_missing)
-    report.add('3.3 多篇跨文献对比', '对比表行数 >= 2、BERT 步数 1,000,000 进表、答案不得称 BERT 未报告',
+    cell_text = str(bert_cell or '').replace(',', '')
+    table_ok = ('1000000' in cell_text)
+    # 表格硬件：BERT 格子里要有 TPU（第二轮起已验证）
+    hardware = next((row for row in rows if row.get('key') == 'hardware'), None)
+    bert_hw = next((cell for cell in (hardware or {}).get('cells', [])
+                    if cell.get('document_id') == bert_id), None)
+    table_hw_ok = 'TPU' in str(bert_hw or '') or 'tpu' in str(bert_hw or '')
+    negative = _answer_says_missing(answer)
+    # 关键事实（数字支持千分位/万/百万/1M 等写法）
+    facts = {
+        '100000': ['100000', '10万', '十万', '100k', '0.1m'],
+        '300000': ['300000', '30万', '三十万', '300k', '0.3m'],
+        '1000000': ['1000000', '100万', '一百万', '1m', '1million', '百万'],
+        'P100': ['p100'],
+        'TPU': ['tpu'],
+    }
+    missing_facts = [name for name, forms in facts.items()
+                     if not _answer_mentions(answer, forms)]
+    has_refs = bool(claims) and any(c.get('sources') for c in claims)
+    detail = (f"mode={result.get('mode')}, 对比行 {len(rows)}, 表格含 BERT 1,000,000={table_ok}, "
+              f"表格含 BERT TPU={table_hw_ok}, 答案 claims={len(claims)}, "
+              f"答案缺关键事实={missing_facts or '无'}, "
+              f"否定表述={negative or '无'}, 带引用={has_refs}")
+    ok = (task['status'] == 'completed' and bool(claims) and len(rows) >= 2
+          and table_ok and table_hw_ok and not missing_facts and not negative and has_refs)
+    report.add('3.3 多篇跨文献对比',
+               '正常作答且 claims 非空；表格含 BERT 步数 1,000,000 与 TPU；答案正向写出 '
+               '10万/30万/100万步、P100、TPU 并带引用；无"未报告/未给出"类否定表述',
                detail, ok)
 
 
@@ -259,12 +325,16 @@ def case_graph(report, client):
     graph = client.post('/api/graph', json={'document_ids': ids}).json()
     nodes = graph.get('nodes') or []
     core = graph.get('core') or []
-    reasons = [n.get('reason') for n in nodes if n.get('role') == 'foundation']
+    foundations = [n for n in nodes if n.get('role') == 'foundation']
+    bridges = [n for n in nodes if n.get('role') == 'bridge']
+    reasons = [n.get('reason') for n in foundations]
+    # 第四轮复审：core = 基石 + 桥接两种角色，不能合称"基石 N 个"。分开数。
     report.add('3.3 引用图谱与基石判定',
-               '节点数 >= 3；基石节点给出多指标理由',
-               f"节点 {len(nodes)}、边 {len(graph.get('edges') or [])}、基石 {len(core)} 个；"
-               f"理由示例：{(reasons[0][:40] if reasons else '无')}",
-               len(nodes) >= 3 and bool(core) and bool(reasons))
+               '节点数 >= 3；基石节点给出多指标理由；基石与桥接分开计数（core = 基石 + 桥接）',
+               f"节点 {len(nodes)}、边 {len(graph.get('edges') or [])}、基石 {len(foundations)} 个 + 桥接 {len(bridges)} 个"
+               f"（core {len(core)}）；理由示例：{(reasons[0][:40] if reasons else '无')}",
+               len(nodes) >= 3 and bool(foundations) and bool(reasons)
+               and len(foundations) + len(bridges) == len(core))
 
     diagram = client.post('/api/graph/diagram', json={'document_ids': ids, 'format': 'tikz'}).json()
     text = diagram.get('text') or ''

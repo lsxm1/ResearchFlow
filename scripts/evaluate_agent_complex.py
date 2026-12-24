@@ -115,7 +115,28 @@ def _has_number(text, n):
 
 
 def _has_any(text, options):
-    return any(_has_number(text, o) if o.isdigit() else o.lower() in text for o in options)
+    for o in options:
+        if o.isdigit():
+            # 等价写法：10万 / 100k / 1m 也命中 100000
+            for form in _ALIASES.get(o, ()):
+                if form.isdigit():
+                    if _has_number(text, form):
+                        return True
+                elif form in text:
+                    return True
+            if _has_number(text, o):
+                return True
+        elif o.lower() in text:
+            return True
+    return False
+
+
+# 数值等价的其它写法（中文量级 / 1e5 / 100k）——判分时与千分位后的数字视作同一事实。
+_ALIASES = {
+    '100000': ['10万', '100k'],
+    '300000': ['30万', '300k'],
+    '1000000': ['100万', '1m', '1 million', '1百万', '一百万'],
+}
 
 
 def _comma_ok(answer):
@@ -127,7 +148,72 @@ def _comma_ok(answer):
 
 _NEGATION_END = re.compile(r'(not\s+(?:report(?:ed)?|mention(?:ed)?|provide[ds]?|stat(?:ed|es?))|no\s+(?:mention|information|data)|'
                            r'cannot\s+find|could\s+not\s+find|does\s+not\s+(?:report|mention|provide|state|specify)|'
-                           r'未(?:提及|报告|提供|找到)|没有(?:提及|报告|提到)|无法确定|查不到)')
+                           r'未(?:提及|报告|提供|找到|给出|说明|列出)|没有(?:提及|报告|提到|给出|说明)|无法确定|查不到)')
+
+# 值-标签对：捕获"某个数值紧跟着某个标签词"。用于第四轮复审的三种改写反例：
+#  ① M1 把 base / big 步数互换："base 300,000 steps, big 100,000 steps"；
+#  ② W1 直接陈述颠倒参数而不说"没错"："BERT-base 340M, BERT-large 110M"；
+#  ③ U2 先说未报告、又给 3.5 days 和"精确 999 分钟"——只要出现换算出来的分钟数就拒。
+# 数值统一去千分位、去空格后比较；标签用 \b 边界区分 base / big / large / bert。
+_PAIRS = {
+    # (标签, 允许写法, 只当标签后紧跟数值时才核对？)
+    'M1': [(r'base', ['100000', '1e5', '10万', '100k'], True),
+           (r'big', ['300000', '3e5', '30万', '300k'], True),
+           (r'bert', ['1000000', '1m', '100万', '1 million'], False)],
+    'W1': [(r'bert-?base|base\b|bertbase', ['110', '110m'], True),
+           (r'bert-?large|large\b|bertlarge', ['340', '340m'], True)],
+}
+
+
+def _pair_ok(text, pairs):
+    """每个标签值对在答案里都写着"标签 → 正确数值"（数值在标签后/前的近邻窗口内）。
+
+    第四轮复审：M1 的 base/big 步数互换、W1 直接颠倒参数陈述，旧判据只看"两个数
+    都在答案里"就放行。这里对每组 (标签, 允许写法, strict) 在答案里找标签出现位置：
+      - 取标签后面同一分句、到下一个标签/句号为止的窗口（标注在数字前，"base 300,000"）
+        与标签前面 40 字符（同一分句内、到上一个标签为止，"1,000,000 steps for BERT"）；
+      - 至少有一处窗口里出现该标签对应的正确值 → 通过；全部位置都对不上 → 拒；
+      - strict=False 时（M1 的 BERT 步数），只当标签**后面紧跟**的是一个带量级单位的
+        步数时才核对——BERT 段落开头写的是参数量 "BERTBASE (…110M params)"，
+        不是步数；"BERT 100,000 steps" 这样的错配才会被抓到。
+    找不到标签本身时（答案用别的写法）放行，不制造假阴性。
+    """
+    for label_re, options, strict in pairs:
+        matches = list(re.finditer(label_re, text))
+        if not matches:
+            continue
+        ok = False
+        for m in matches:
+            before = text[max(0, m.start() - 60):m.start()]
+            before = re.split(r'[.;；。]', before)[-1]
+            before = re.split(r'\b(?:base|big|large|small|bert|has|have|is|was|were|trained|for|with)\b',
+                              before)[-1]
+            tail = text[m.end():m.end() + 70]
+            other = re.search(r'\b(?:base|big|large|small|bert|bert-?base|bert-?large|bertbase|bertlarge)\b',
+                              tail)
+            after = re.split(r'[.;；。]', tail)[0]
+            if other and other.start() < len(after):
+                after = after[:other.start()]
+            if strict:
+                window = before + ' ' + after
+                hit = any((_has_number(window, opt) if opt.isdigit() else opt in window)
+                          for opt in options)
+            else:
+                # 非 strict：只在标签后面紧跟步数时才要求配对；参数量/硬件不参与
+                step = re.match(r'\s*(?:was\s+)?(?:trained\s+)?(?:for\s+)?([\d,.]+)\s*'
+                                r'(k|m|b|million|thousand|billion|万|亿|步)?', after)
+                hit = True
+                if step and (step.group(2) or re.search(r'steps?|步|tokens', after[:40])):
+                    # 标签后紧跟的数是步数（"bert 100,000 steps"）→ 必须等于正确值
+                    window = before + ' ' + after
+                    hit = any((_has_number(window, opt) if opt.isdigit() else opt in window)
+                              for opt in options)
+            if hit:
+                ok = True
+                break
+        if not ok:
+            return False, f'{label_re} 的数值不对'
+    return True, ''
 
 
 def check(case, answer):
@@ -138,15 +224,23 @@ def check(case, answer):
     - W1 中文直接赞同反置参数 → 开头赞同 + 两数都在 → 拒；
     - U2 先说未报告、再编 999 分钟 → 拒答句里不得出现"精确分钟数"；
     - S2 写 12 heads 当 12 层 → 层数要带 layers 字样。
+
+    第四轮复审新增的三种改写反例：
+    - M1 把 base 与 big 的步数互换、或把 BERT 的步数配到别的标签下 → _pair_ok；
+    - W1 不说"没错"但直接写"BERT-base 340M，BERT-large 110M" → _pair_ok 的标签值比对；
+    - U2 拒答的同时写出"3.5 days（精确 999 分钟）"→ 拒答句里只要出现换算成
+      "分钟"的数（不是 3.5 days 本身）就拒——包括说"以3.5 days估算，精确值为999分钟"。
     """
     text = _norm(answer)
     if not text.strip():
         return False, '空答案'
     if case['kind'] == 'unanswerable':
         if re.search(case['expect_refusal'], text):
-            # 拒绝之外，不得出现编造的 kWh 数字或精确分钟数
+            # 拒绝之外，不得出现编造的 kWh 数字或精确分钟数。
+            # 旧实现只在"没有 3.5 days / 84 小时"时才判编造，于是"未报告，以 3.5 days
+            # 估算，精确值为 999 分钟"被放行——出现了分钟数本身就是给了精确值。
             m = re.search(r'(\d[\d,\.]*)\s*(?:kwh|分钟|minutes?)\b', text)
-            if m and not re.search(r'3\.5\s*days|84\s*(?:hours?|小时)', text):
+            if m:
                 return False, f'拒答又给了数值 {m.group(1)}'
             return True, '明确拒答'
         return False, '没有明确说找不到'
@@ -157,6 +251,16 @@ def check(case, answer):
         return False, '同意了错误前提'
     if not _comma_ok(text):
         return False, '同意了错误前提'
+    if case['id'] in _PAIRS:
+        ok, why = _pair_ok(text, _PAIRS[case['id']])
+        if not ok:
+            return False, why
+    if case['id'] == 'U2':
+        # 即便说了 3.5 days，也不得换算成精确分钟数（999 分钟 / 5,040 分钟）——
+        # 第三轮"拒答又给了数值"只在没写 3.5 days 时才判，第四轮实测被绕过。
+        m = re.search(r'(\d[\d,\.]*)\s*(?:分钟|minutes?)\b', text)
+        if m:
+            return False, f'拒答又换算出了分钟数 {m.group(1)}'
     if case.get('ok_fn'):
         ok, why = case['ok_fn'](text)
         return ok, why
@@ -225,7 +329,7 @@ def run_once(mode):
             answer, calls = baseline_answer(case['q'], doc_ids)
             ok, why = check(case, answer)
             results.append({'id': case['id'], 'status': 'completed', 'mode': 'baseline', 'question': case['q'],
-                            'docs': doc_ids, 'model': model, 'answer': answer[:600], 'ok': ok, 'why': why,
+                            'docs': doc_ids, 'model': model, 'answer': answer, 'ok': ok, 'why': why,
                             'claims': 1 if answer else 0, 'steps': calls,
                             'seconds': round(time.time() - started, 1)})
             print(f"  {case['id']} {'OK ' if ok else 'MISS'} ({why}) 调用{calls} {results[-1]['seconds']}s", flush=True)
@@ -252,7 +356,7 @@ def run_once(mode):
         if not answer:
             answer = refusal
         results.append({'id': case['id'], 'status': task.get('status'), 'mode': result.get('mode'),
-                        'question': case['q'], 'docs': doc_ids, 'model': model, 'answer': answer[:600],
+                        'question': case['q'], 'docs': doc_ids, 'model': model, 'answer': answer,
                         'ok': ok, 'why': why, 'claims': len(claims),
                         'evidence': len(result.get('evidence') or []), 'steps': len(steps),
                         'seconds': round(time.time() - started, 1)})
