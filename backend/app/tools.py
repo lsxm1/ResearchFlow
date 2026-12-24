@@ -29,6 +29,73 @@ def _row_to_evidence(row, score=None):
     }
 
 
+def _cell_parts(cell):
+    """把一格对比结果压成给模型读的短语。
+
+    外部评审抓到的 P0：训练步数/耗时这类复合字段的结果只在 ``excerpts`` 里
+    （每项一个子字段 + ``display`` 值 + ``quote`` 原文），顶层 ``quote`` 是空的。
+    旧摘要只读 ``cell['quote']``，于是 BERT 明明有 "1,000,000 steps" 却被写成
+    "未找到"，模型照着摘要回答"原文未报告"。三层都要读：
+    顶层 quote → excerpts 的 display → excerpts 的 quote。
+    """
+    status = cell.get('status')
+    excerpts = [item for item in (cell.get('excerpts') or []) if isinstance(item, dict)]
+    parts = []
+    for item in excerpts:
+        if item.get('status') != 'verified_excerpt':
+            if item.get('status') == 'conflict':
+                parts.append(f"{item.get('label') or '值'}：存在冲突")
+            continue
+        value = (item.get('display') or item.get('quote') or '').strip()
+        if not value:
+            continue
+        label = (item.get('label') or '').strip()
+        parts.append(f'{label}：{value}' if label else value)
+    quote = (cell.get('quote') or '').strip()
+    if not parts:
+        if status == 'verified_excerpt' and quote:
+            parts.append(quote)
+        elif status == 'missing':
+            parts.append('未找到')
+        elif quote:
+            parts.append(f'仅候选（{status}）')
+        else:
+            parts.append('未找到')
+    elif quote and status == 'verified_excerpt' and len(parts) == 1:
+        # 只有一项且顶层有更短的原句时，给原文短句 + 结构化值，方便模型引用
+        parts.append(quote)
+    return parts
+
+
+def _atom_parts(cell, limit=260):
+    """给裁判池用的字符串形式：顶层 quote 与 excerpts 的 display/quote 都拼进去。
+
+    归属校验（attribution_conflict）在 pool 上按分句找数字重新绑定变体/指标。
+    如果 pool 只有顶层 quote，复合字段（训练步数在 excerpts.display 里、原文句在
+    excerpts.quote 里）根本进不了池——数字"不在引用原文中"，正确答案反被拒绝；
+    而如果池里不带 display，数字与变体也不在同一分句里，归属对不上。
+    """
+    atoms = []
+    quote = (cell.get('quote') or '').strip()
+    if quote:
+        atoms.append(quote)
+    for item in (cell.get('excerpts') or []):
+        if not isinstance(item, dict):
+            continue
+        for key in ('display', 'quote'):
+            value = (item.get(key) or '').strip()
+            if value:
+                atoms.append(value)
+    out = []
+    seen = set()
+    for atom in atoms:
+        if atom[:60] in seen:
+            continue
+        seen.add(atom[:60])
+        out.append(atom[:limit])
+    return out
+
+
 def _clean_ids(value, fallback):
     """模型常把 document_ids 传成 None / '' / [] / 半截字符串，统一按缺省处理。
 
@@ -362,19 +429,25 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
             parts = []
             for cell in row['cells']:
                 name = titles[cell['document_id']]
-                # 结构是 source_id + quote，不是 excerpts 列表（踩过一次）
-                quote = (cell.get('quote') or '').strip()
-                if cell['status'] == 'verified_excerpt' and quote:
-                    parts.append(f'{name}: {quote[:130]}')
-                elif cell['status'] == 'missing' or not quote:
-                    parts.append(f'{name}: 未找到')
-                else:
-                    parts.append(f"{name}: 仅候选（{cell['status']}）")
+                parts.append(f'{name}: ' + '；'.join(_cell_parts(cell)))
             lines.append(f"[{row['key']}] " + ' || '.join(parts))
         ev = [{'id': e.get('id', ''), 'document_id': e.get('document_id'), 'page': e.get('page'),
                'section': e.get('section'), 'text': e.get('text') or e.get('quote') or '',
                'kind': 'comparison_table', 'source': 'comparison'}
               for e in evidence.values()] if isinstance(evidence, dict) else list(evidence or [])
+        # 复合字段（如训练步数/耗时）的数字在 excerpts 的 display/quote 里，不在顶层 quote。
+        # 把与每个对比格子相关的证据文本都并进该证据的 text，供裁判做数字与归属核验；
+        # 原文定位用的 page/bbox 不在这里改，仍由 comparison.sources 完整保留。
+        cell_doc = {}
+        for row in cells:
+            for cell in row['cells']:
+                cell_doc.setdefault(cell['document_id'], []).extend(_atom_parts(cell))
+        for e in ev:
+            doc_id = e.get('document_id')
+            if doc_id and doc_id in cell_doc:
+                extra = [part for part in cell_doc[doc_id] if part not in (e.get('text') or '')]
+                if extra:
+                    e['text'] = (e.get('text') or '') + '\n' + '\n'.join(extra)
         # 结构化产物单独带回，供任务出口使用：前端的分项对比表、单元格高亮、
         # 报告下载都依赖 papers/rows/findings 和带坐标的证据。
         # 证据按 id 原样保留（含 title/file_url/bbox/table），不在这里压缩——

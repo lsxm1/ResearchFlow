@@ -212,20 +212,26 @@ def analyse(ids, edges):
         nodes[key] = {**score, 'role': role, 'reason': reason}
 
     core = [key for key in ids if nodes[key]['role'] in ('foundation', 'bridge')]
+    # 基石(foundation)与桥接(bridge)是两种角色，界面和文档曾在数基石时把 core 当全部，
+    # 导致 7 个 core 里有 5 个基石写成 7 个基石。这里分开给出，方便前端分别计数。
+    foundation = [key for key in ids if nodes[key]['role'] == 'foundation']
+    bridge = [key for key in ids if nodes[key]['role'] == 'bridge']
     groups = components(ids, out)
     cycle = has_cycle(ids, out)
     diagnosis = {
         'nodes': size, 'edges': len(edges), 'components': len(groups),
         'isolated': [key for key in ids if not inc[key] and not out[key]],
         'cycle': cycle,
+        'foundation': foundation, 'bridge': bridge,
+        'foundation_count': len(foundation), 'bridge_count': len(bridge),
     }
     notes = []
     if not deep:
         notes.append(f'图里只有 {size} 篇，介数与接近度在这么小的规模上没有信息量，'
                      f'因此只报度数、PageRank 与连通性（门槛 {MIN_FOR_PATH} 篇）。')
     if cycle:
-        notes.append('检出引用环：后发表的论文不可能被先发表的论文引用，'
-                     '这几乎一定是参考文献解析把两栏串读或把作者名当标题，不能当真实引用看。')
+        notes.append('检测到双向/环状引用关系：可能是论文修订版本互相新增引用（如 ALBERT v6 与 T5 v4 互引），'
+                     '也可能是参考文献解析把两栏串读；请对照双方原文与版本时间线核查。')
     if len(groups) > 1:
         largest = len(groups[0])
         notes.append(f'图分成 {len(groups)} 块互不相连的文献（最大 {largest} 篇），'

@@ -276,10 +276,10 @@ type GraphNode = Pick<Paper,'id'|'title'> & {rank: number; pagerank: number; in_
   cited_span: {from: string; to: string; years: number; count: number} | null};
 type Role = 'foundation' | 'bridge' | 'hub' | 'source' | 'member' | 'frontier' | 'isolated';
 type GraphData = {nodes: GraphNode[]; edges: {source: string; target: string; page: number; quote: string; from_document?: string}[];
-  overview: string[]; ideas: Idea[]; summary: {raw: number; deduped: number; merged: number; solved: number; partial: number;
+  overview: string[]; ideas: Idea[]; summary: {raw: number; deduped: number; merged: number; clustered?: number; hidden?: number; solved: number; partial: number;
     open: number; unchecked: number; by_model: number}; method: string;
   core: string[]; diagnosis: {nodes: number; edges: number; components: number; isolated: string[];
-    cycle: boolean; note: string}};
+    cycle: boolean; note: string; foundation_count?: number; bridge_count?: number}};
 
 // 角色 -> 颜色 + 中文名。图上和图例必须用同一套，否则"深色那个是什么"要另外解释。
 // 每个角色配好底色与字色：浅底配白字会糊成一片，深底配深字同样读不出。
@@ -391,7 +391,7 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         </svg>
         <div>
           <h3>核心文献筛选</h3>
-          <p className="result-note">基石节点（虚线外圈）要求 PageRank 与被引次数同时进前列，单一指标不算。点节点可看判据。</p>
+          <p className="result-note">虚线外圈是核心节点（共 {data.core.length} 个 = 基石 {data.diagnosis.foundation_count ?? '-'} + 桥接 {data.diagnosis.bridge_count ?? '-'}）。基石要求 PageRank 与被引次数同时进前列，单一指标不算；桥接负责把几块文献连起来。点节点可看判据。</p>
           <table className="metric-table"><thead><tr><th>#</th><th>文献</th><th>角色</th><th>PageRank</th><th>被引</th><th>引</th><th>介数</th><th>被引跨度</th></tr></thead>
             <tbody>{data.nodes.map((node,i) => <tr key={node.id} className={data.core.includes(node.id) ? 'core-row' : ''}>
               <td>{i+1}</td>
@@ -443,7 +443,7 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
       </details>)}
       {data.overview.map((line,i) => <p key={i}>{line}</p>)}
       <h3>Future Work 创见（去重后按时间线消歧）</h3>
-      <p className="result-note">原文共 {data.summary.raw} 条自述方向，跨论文/跨版本去重后 {data.summary.deduped} 条：
+      <p className="result-note">原文共 {data.summary.raw} 条自述方向，跨论文/跨版本去重合并 {data.summary.merged} 条后剩 {data.summary.clustered ?? data.summary.deduped} 条，展示前 {data.summary.deduped} 条：
         {data.summary.solved} 条已被后续论文解决
         {data.summary.partial ? `、${data.summary.partial} 条部分解决` : ''}
         、{data.summary.open} 条仍开放、{data.summary.unchecked} 条无法判定

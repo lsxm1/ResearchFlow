@@ -680,6 +680,11 @@ def build(documents, citers, limit=40):
     groups = _cluster(items)
     # 面板按"最晚提出时间"倒序：新论文的方向比十年前的旧待办更值得看。
     groups.sort(key=lambda group: -max((item['timeline'] or {}).get('key') or 0 for item in group))
+    # 去重/合并的真实口径：合并只算被 _cluster 并进同一组的条目（len(group)-1），
+    # 与"展示上限"无关。外部评审反例：三条完全不重复的方向、limit=2 时，
+    # 旧实现用 raw - len(ideas) 算合并，把被上限截掉的 1 条也算成"重复合并"。
+    clustered = len(groups)
+    merged = sum(len(group) - 1 for group in groups)
 
     corpus = [row['id'] for row in documents]
     for target in citers.values():
@@ -716,8 +721,10 @@ def build(documents, citers, limit=40):
     mode = ('words+model' if recheck_enabled() else 'words')
     return {
         'ideas': ideas,
-        'summary': {'raw': total, 'deduped': len(ideas), 'merged': total - len(ideas),
-                    **counts, 'by_model': rechecked, 'checks_left': max(0, budget['left'])},
+        'summary': {'raw': total, 'clustered': clustered, 'deduped': len(ideas),
+                    'shown': len(ideas), 'hidden': clustered - len(ideas),
+                    'merged': merged, 'by_model': rechecked,
+                    'checks_left': max(0, budget['left']), **counts},
         'method': ('词面判据 + arXiv 时间线：共用 ≥3 个实词且有共享短语的成果句才算"已解决"；'
                    '词面找不到时再用模型在候选句里复核（模型只选编号，原文与页码由本地给出）。'
                    '每条结论都带提出句与成果句原文，可人工推翻。')

@@ -362,6 +362,37 @@ _HYPHEN_VARIANT = re.compile(rf'\b[a-z][a-z0-9]*(?:-(?:{_VARIANT_WORDS}))\b', re
 _QUALIFIED_VARIANT = re.compile(
     rf'\b(?:{_VARIANT_WORDS})\s+(?:models?|variants?|versions?|architectures?|sizes?)\b', re.I)
 _TABLE_VARIANT = re.compile(rf'(?:^|\n|\|)\s*(?:{_VARIANT_WORDS})\b(?=\s*(?:\||:|,|=))', re.I)
+# 真实 BERT 原文写的是 BERTBASE / BERTLARGE（全大写、无连字符，论文正文就这样），
+# 历史实现只认 BERT-base / base model，于是 "BERT-base has 340M parameters" 里
+# BERT-base 不算变体、340M 又出现在原文（属于 BERTLARGE）→ 错答案放行。
+# 把紧连写法（任意大写前缀 + 变体词，如 BERTBASE、RoBERTaLARGE、T5-Large）也算变体，
+# 并在做归属比较前先归一成小写变体词。
+_COMPACT_VARIANT = re.compile(
+    r'\b[A-Za-z][A-Za-z0-9]{1,}(?:BASE|LARGE|BIG|SMALL|MEDIUM|TINY|MINI|XLARGE)\b')
+_COMPACT_VARIANT_CI = re.compile(
+    rf'\b[a-z][a-z0-9]*(?:{_VARIANT_WORDS})\b', re.I)
+_PAREN_VARIANT = re.compile(rf'\(\s*({_VARIANT_WORDS})\s*\)', re.I)
+
+
+def _split_compact(token: str) -> str:
+    """BERTBASE → "bert base"，BERT-large → "bert large"：紧连词拆成两段，
+    让后面的变体词正则能在词边界上找到它。"""
+    token = token.lower()
+    for word in ('xlarge', 'xxlarge', 'large', 'base', 'big', 'small', 'medium', 'tiny', 'mini'):
+        if token.endswith(word) and len(token) > len(word):
+            return token[: -len(word)] + ' ' + word
+    return token
+
+
+def _normalize_variant_text(text: str) -> str:
+    """把 BERTBASE / BERTLARGE 这类紧连、括号、全大写写法归一成 "bert base" 形式，
+    让后面的变体识别与比较不受书写样式影响（论文原文里是 BERTBASE，模型常写 BERT-base）。"""
+    # 全大写紧连写法（BERTBASE / BERTLARGE）拆成 "bert base" 样式；
+    # 小写普通词（"bertlarge"、"database"）不动——否则会把普通单词误当变体。
+    text = _COMPACT_VARIANT.sub(lambda m: _split_compact(m.group(0)), text or '')
+    text = text.replace('\n', ' ')
+    text = _PAREN_VARIANT.sub(lambda m: f' {m.group(1).lower()} ', text)
+    return text
 
 # 分句：句末标点 / 逗号 / 并列连词。归属是"这一句里这个数字跟着谁"，句子太粗会
 # 把 "base 110M, large 340M" 看成同一个主语（那正是要抓的对调反例）。
@@ -376,23 +407,128 @@ def metrics_in(text: str) -> set[str]:
 
 
 def variants_in(text: str) -> set[str]:
-    """模型规格变体（base / large / big …）。只认三类写法，避免 'large batch' 误伤：
+    """模型规格变体（base / large / big …）。只认几类写法，避免 'large batch' 误伤：
     1. 连字符标识：BERT-base、RoBERTa-large；
     2. 限定名词：base model、large variant；
-    3. 表格行首/单元格：`base | 6 512 …`、`base: 110M`。"""
+    3. 表格行首/单元格：`base | 6 512 …`、`base: 110M`；
+    4. 论文原文的紧连写法：BERTBASE、BERTLARGE（全大写无连字符）；
+    5. 括号/斜杠标注：BERT (base)、110M/340M (base/large)。
+    """
+    text = _normalize_variant_text(text)
     found = set()
     for pattern in (_HYPHEN_VARIANT, _QUALIFIED_VARIANT, _TABLE_VARIANT):
-        for match in pattern.finditer(text or ''):
+        for match in pattern.finditer(text):
             token = re.search(rf'\b({_VARIANT_WORDS})\b', match.group(0), re.I)
             if token:
                 found.add(token.group(1).lower())
+    # 紧连写法：bertbase → 识别 base，且只在全大写或带连字符时认，避免把 "database" 当 base
+    for match in _COMPACT_VARIANT.finditer(text):
+        token = re.search(rf'({_VARIANT_WORDS})$', match.group(0).lower())
+        if token:
+            found.add(token.group(1))
     return found
 
 
+def _variant_number_map(text: str) -> dict:
+    """从原文/答案里抽出 "变体 → 该变体名下的数值" 绑定（逐分句）。
+
+    真实 BERT 原文一句里有四个数字、两个变体（"BERTBASE (L=12, H=768, A=12,
+    Total Parameters=110M) has 340M parameters" 这类并列）。不能只靠
+    "这个数字所在分句里出现过哪些变体"——两个变体在同一句时全会命中。
+    做法：按出现顺序把每个变体与**它后面最近的那个数值**绑定；
+    括号里的 (base) / (large) 绑定到括号外紧接着的数值。
+    """
+    normalized = _normalize_variant_text(text or '')
+    pairs = {}
+    tokens = []
+    for match in re.finditer(rf'\b(?:{_VARIANT_WORDS})\b', normalized, re.I):
+        tokens.append(('variant', match.group(0).lower(), match.start()))
+    for match in re.finditer(r'\d+(?:\.\d+)?', normalized):
+        tokens.append(('number', match.group(0), match.start()))
+    tokens.sort(key=lambda item: item[2])
+    pending = None
+    for kind, value, _pos in tokens:
+        if kind == 'variant':
+            pending = value
+        else:
+            if pending is not None and pending not in pairs:
+                pairs[pending] = value
+            pending = None
+    return pairs
+
+
+def _raw_variant_values(text: str) -> dict:
+    """把 "变体 → 该变体名下的首个数值" 抽出来（按出现顺序、同句内）。
+
+    难点在真实 BERT 原文：
+        BERTBASE (L=12, H=768, A=12, Total Parameters=110M) and
+        BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M).
+    变体后面先跟着括号里的超参（L=12、H=768…），真正属于该变体的数值
+    是 "Total Parameters=" 后的 110M / 340M。规则：
+    - 同一句内（句号/分号/换行切）按出现顺序找 "变体 → 后面第一个**带单位**
+      或紧跟 Total Parameters 的数值"；
+    - 找不到带单位数值时退回"后面第一个数值"（兼容 "BERT-base: 110M" 这类写法）。
+    括号里的 L=12 / H=768 这类没有单位的裸数字不抢绑定。
+    """
+    normalized = _normalize_variant_text(text or '').replace('\n', ' ').replace('/n', ' ')
+    pairs = {}
+    for sentence in re.split(r'[.;]', normalized):
+        if not sentence.strip():
+            continue
+        variants = [(m.group(0).lower(), m.start()) for m in
+                    re.finditer(rf'\b(?:{_VARIANT_WORDS})\b', sentence, re.I)]
+        if not variants:
+            continue
+        numbers = []
+        for m in re.finditer(r'(\d+(?:\.\d+)?)\s*(?:(billion|million|thousand|k|m|b)(?![a-z]))?',
+                             sentence, re.I):
+            unit = (m.group(2) or '').lower()
+            scale = {'billion': 1e9, 'b': 1e9, 'million': 1e6, 'm': 1e6, 'thousand': 1e3, 'k': 1e3}.get(unit, 1)
+            numbers.append((float(m.group(1)) * scale, bool(unit), m.start(), m.end()))
+        for index, (variant, pos) in enumerate(variants):
+            end = variants[index + 1][1] if index + 1 < len(variants) else len(sentence)
+            # "base | 6 512 2048 … | params=65" 这种表格行：不取后面的裸数字（L/d/h 是
+            # 架构超参，不是这个变体的"数值"）。只认 (a) 带单位的数（65M）或
+            # (b) 紧跟 "=" 后面的数（params=65），否则宁可不绑定（宁可漏、不误杀）。
+            window = []
+            for value, has_unit, mpos, _mend in numbers:
+                if not (pos < mpos < end):
+                    continue
+                # 只认带单位的数（110M/340M/1,000,000 steps 的 steps 也算单位词）。
+                # 括号里的 L=12 这类裸数字不要：'=' 前的字母或数字（L=、H=）是超参，
+                # params=65 的 '=' 前是字母 s 也不是单位——所以干脆只认单位，不认 '='。
+                if has_unit:
+                    window.append(value)
+            if window and variant not in pairs:
+                pairs[variant] = window[0]
+    return pairs
+
+
 def attribution_conflict(answer: str, pool: str) -> str:
-    """答案与原文对同一数值绑定的指标/变体不一致时返回拒绝理由，否则返回空串。"""
-    clauses = [part for part in _CLAUSE_SPLIT.split(pool or '') if part and part.strip()]
-    for sentence in _CLAUSE_SPLIT.split(answer or ''):
+    """答案与原文对同一数值绑定的指标/变体不一致时返回拒绝理由，否则返回空串。
+
+    两层判据：
+    A. 变体-数值绑定：把原文与答案各自按出现顺序配成 {变体: 数值}；
+       答案给某变体配的数值，若原文里该变体明确配了**别的**数值 → 拒绝。
+       例："BERT-base has 340M parameters"（原文 BERTBASE=110M、BERTLARGE=340M）
+       旧实现按"分句里出现过哪些变体"比集合，两变体同句时必放行；按绑定比才拦得住。
+    B. 指标绑定：数字是 steps 还是 epochs（分句内比较）。
+    """
+    answer_text = _normalize_variant_text(answer or '')
+    pool_text = pool or ''
+    # A. 变体-数值绑定
+    a_pairs = _raw_variant_values(answer_text)
+    e_pairs = _raw_variant_values(pool_text)
+    for variant, a_value in a_pairs.items():
+        e_value = e_pairs.get(variant)
+        if e_value is None:
+            continue
+        if abs(a_value - e_value) > 1e-6 * max(1.0, abs(e_value)):
+            return (f'变体 {variant} 在原文里的数值是 {e_value:g}，'
+                    f'答案给的是 {a_value:g}——归属对不上')
+    # B. 指标绑定（steps vs epochs 等）
+    clauses = [part for part in _CLAUSE_SPLIT.split(pool_text) if part and part.strip()]
+    for sentence in _CLAUSE_SPLIT.split(answer_text):
         if not sentence or not sentence.strip():
             continue
         a_numbers = numbers_in(sentence)

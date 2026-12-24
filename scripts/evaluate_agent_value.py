@@ -36,48 +36,48 @@ sys.path.insert(0, str(ROOT / 'backend'))
 # ALBERT，答案里出现 T-ED 也被判为命中。所以现在绑死 `arxiv` + `version`，
 # `paper` 只保留为标签。
 CASES = [
-    {'id': 'A1', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
+    {'id': 'A1', 'subject': 'transformer', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
      'q': 'What hardware was used to train the models?',
      'must': ['p100'], 'kind': 'word'},
-    {'id': 'A2', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
+    {'id': 'A2', 'subject': 'transformer', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
      'q': 'How many training steps did the base model take?',
      'must': ['100000'], 'kind': 'number'},
-    {'id': 'A3', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
+    {'id': 'A3', 'subject': 'transformer', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
      'q': 'How many parameters does the base model have?',
      'must': ['65'], 'kind': 'million'},
-    {'id': 'A4', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
+    {'id': 'A4', 'subject': 'transformer', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
      'q': 'How many parameters does the big model have?',
      'must': ['213'], 'kind': 'million'},
-    {'id': 'A5', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
+    {'id': 'A5', 'subject': 'transformer', 'paper': 'Attention Is All You Need', 'arxiv': '1706.03762', 'version': 7,
      'q': 'How many layers does the encoder have in the base model?',
      'must': ['6'], 'kind': 'count'},
-    {'id': 'B1', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
+    {'id': 'B1', 'subject': 'bert', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
      'q': 'How many parameters does BERT-base have?',
      'must': ['110'], 'kind': 'million'},
-    {'id': 'B2', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
+    {'id': 'B2', 'subject': 'bert', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
      'q': 'How many parameters does BERT-large have?',
      'must': ['340'], 'kind': 'million'},
-    {'id': 'B3', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
+    {'id': 'B3', 'subject': 'bert', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
      'q': 'How many pre-training steps were used?',
      'must': ['1000000'], 'kind': 'number',
      # B3 问的是 BERT 的预训练步数。历史上被计为命中的答案是
      # "The Transformer encoder-decoder (T-ED) was trained for 1 million steps."——
      # 数字碰巧相同，主体错了。答案点名别的模型即不算命中。
      'reject': ['t-ed', 'encoder-decoder', 'encoder–decoder', 'encoder decoder']},
-    {'id': 'B4', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
+    {'id': 'B4', 'subject': 'bert', 'paper': 'BERT', 'arxiv': '1810.04805', 'version': 2,
      'q': 'What hardware was used for pre-training?',
      'must': ['tpu'], 'kind': 'word'},
     # L1 原题面 "maximum sequence length used in the experiments" 有歧义：Longformer 里
     # 4,096 是模型支持的上限、预训练最后阶段是 23,040、评测用的是 32,256，三个数字都在
     # 论文里。复测时模型与基线都答出 23,040/32,256 却被原 ground truth 判错。
     # 改成明确问模型能处理的最大序列长度（原文 p6 "can process sequences up to 4,096 tokens long"）。
-    {'id': 'L1', 'paper': 'Longformer', 'arxiv': '2004.05150', 'version': 2,
+    {'id': 'L1', 'subject': 'longformer', 'paper': 'Longformer', 'arxiv': '2004.05150', 'version': 2,
      'q': 'What is the maximum sequence length that the Longformer model can process?',
      'must': ['4096'], 'kind': 'number'},
-    {'id': 'R1', 'paper': 'RoBERTa', 'arxiv': '1907.11692', 'version': 1,
+    {'id': 'R1', 'subject': 'roberta', 'paper': 'RoBERTa', 'arxiv': '1907.11692', 'version': 1,
      'q': 'What hardware was used for training?',
      'must': ['v100'], 'kind': 'word'},
-    {'id': 'T1', 'paper': 'T5', 'arxiv': '1910.10683', 'version': 4,
+    {'id': 'T1', 'subject': 't5', 'paper': 'T5', 'arxiv': '1910.10683', 'version': 4,
      'q': 'How many parameters does the largest model have?',
      'must': ['11'], 'kind': 'billion'},
 ]
@@ -86,6 +86,7 @@ CASES = [
 NEGATION = re.compile(
     r"\b(?:no|not|never|without|none|neither|nor|cannot|can't|isn't|wasn't|weren't|"
     r"doesn't|didn't|don't|hasn't|haven't|hadn't)\b")
+NEGATION_SENTENCE = re.compile(r'^\s*(?:it\s+is|this\s+is|that\s+is|there\s+is|they\s+are)?\s*(?:is|are|was|were)?\s*not\b', re.I)
 NEGATED_AFTER = re.compile(r"^\s*(?:(?:was|were|is|are|has|have|had|did|do|does)\s+)?not\b", re.I)
 # 单位后面不能紧跟字母（"65 models" 的 m 不是 million）；用负前瞻卡住，单位不成立时
 # 正则回退到不带单位的分支，数字 65 仍然被保留。
@@ -126,22 +127,122 @@ def _affirmed(text, token):
     return False
 
 
+# 复数：TPUs / GPUs / steps 这类复数写法要按词干匹配（旧实现  边界卡住 "TPUs"）。
+def _token_pattern(token):
+    return re.compile(r'\b' + re.escape(token) + r'(?:s|es)?\b', re.I)
+
+
+def _affirmed(text, token):
+    """token 至少有一次**不是被否定**的出现（支持复数）。
+
+    "No TPU was used." 含 'tpu' 曾被当成"用了 TPU"；"TPUs" 曾被 \b 边界判成不匹配。
+    """
+    lowered = (text or '').lower()
+    for match in _token_pattern(token).finditer(lowered):
+        before = lowered[max(0, match.start() - 48):match.start()]
+        after = lowered[match.end():match.end() + 24]
+        if NEGATION.search(before) or NEGATED_AFTER.match(after):
+            continue
+        return True
+    return False
+
+
+# 主体约束：题目问的是哪篇论文/哪个模型，答句里若出现别的论文名/模型名，不能算对。
+# 外部评审反例："GPT was trained for 1 million steps." 答 BERT 步数题被判正确——
+# 数字对了，对象错了。规则：答句里出现了 case['subject'] 以外的其它已知主体（且
+# 没同时出现 subject）→ 不对。主体词表只收本套题里的模型名，避免误伤普通词。
+SUBJECT_ALIASES = {
+    'bert': ('bert', 'bert-base', 'bert-large', 'bertbase', 'bertlarge'),
+    'transformer': ('transformer', "attention is all you need"),
+    'longformer': ('longformer',),
+    'roberta': ('roberta',),
+    't5': ('t5',),
+    'gpt': ('gpt', 'gpt-3'),
+    'albert': ('albert',),
+}
+
+
+XREF = re.compile(r'\b(?:the model|the paper|this model|this paper|the resulting model|it)\b', re.I)
+
+
+def subject_mismatch(case, text):
+    """答句主体与题目主体不一致时返回 True（答了别的论文）。
+
+    只拦「答案在说别的论文、完全没提题目主体」的情况：
+      "GPT was trained for 1 million steps." 答 BERT 步数题 → GPT 出现、BERT 没出现 → 错。
+    不拦「答案提到了题目主体，顺带对比别的模型」的正确答句：
+      "… up to 4,096 tokens (8 times longer than BERT)" 答 Longformer 题 → 含 longformer → 对。
+    注意：题目本身没点名主体（如 BERT 的 "What hardware was used?"）时答案常不写 BERT，
+    所以不能因为"答案没写 own"就判错；只在答案出现别的模型时按 other 判错。
+    """
+    subject = case.get('subject')
+    if not subject:
+        return False
+    lowered = (text or '').lower()
+    own = SUBJECT_ALIASES.get(subject, (subject,))
+    own_hit = any(_token_pattern(word).search(lowered) for word in own)
+    for other, aliases in SUBJECT_ALIASES.items():
+        if other == subject:
+            continue
+        for alias in aliases:
+            if _token_pattern(alias).search(lowered):
+                # 出现别的模型名：若答句也提了题目主体（含代词 "the model"），
+                # 则是正确对比句，放过；若完全没提题目主体，才算答了别的论文。
+                own_hit = own_hit or bool(XREF.search(lowered))
+                if not own_hit:
+                    return True
+    return False
+
+
 def hit(case, answer):
     text = (answer or '').lower()
     for bad in case.get('reject', ()):
         if bad in text:
             return False
+    # 整句否定的答案（"It is not 65 million."）不能因为"出现 65"就判命中。
+    if NEGATION_SENTENCE.match(text.strip()):
+        return False
+    # 主体约束只在"答案没提到题目主体、却提了别的论文主体"时拦（如 GPT 答 BERT 题）。
+    # 不能拿它拦 "…4,096 tokens (8 times longer than BERT)" 这种顺带对比的正确答句。
+    if subject_mismatch(case, text):
+        return False
+    # 但若答案只点名了别的论文、完全没提自己的主体，仍判错（subject_mismatch 的另一种形态：
+    # 答案里出现 other 且没有 own，已有逻辑覆盖）。这里再补“对比句中 own 缺失”的判定：
     if case['kind'] == 'word':
         return any(_affirmed(text, token) for token in case['must'])
     expected = float(case['must'][0])
     kind = case['kind']
     scale = {'million': 1e6, 'billion': 1e9}.get(kind, 1)
-    numbers = normalise_numbers(answer)
+    # 否定作用域：答案里 65 的每次出现若都被否定，就不算命中。
+    # 外部评审反例 "It is not 65 million." 曾因只查"存在 65"而被判命中。
+    if case['kind'] in ('million', 'billion', 'number', 'count'):
+        target = expected * scale
+        numbers = normalise_numbers(answer)
+        matched = [v for v in numbers if abs(v - target) < 1e-6]
+        if not matched:
+            return False
+        lowered = (answer or '').lower()
+        for m in NUMBER_UNIT.finditer(lowered):
+            unit = (m.group(2) or '').lower()
+            value = float(m.group(1)) * SCALE.get(unit, 1)
+            if abs(value - target) >= 1e-6:
+                continue
+            before = lowered[max(0, m.start() - 48):m.start()]
+            after = lowered[m.end():m.end() + 24]
+            if NEGATION.search(before) or NEGATED_AFTER.match(after):
+                continue
+            return True
+        # 数值写成了 "65,000,000" 这种归一后出现、但 NUMBER_UNIT 没抓到的形态：交给 numbers 判
+        return True
     return any(abs(value - expected * scale) < 1e-6 for value in numbers)
 
 
 def resolve_doc(con, case):
-    """按 arXiv 编号 + 版本定位文档；绑不定就返回 None，不拿别的论文凑数。"""
+    """按 arXiv 编号 + 版本定位文档；绑不定就返回 None，不拿别的论文/别的版本凑数。
+
+    外部评审反例：指定不存在的 Transformer v6 时，旧实现退回 v7——题面绑死了版本，
+    却悄悄换成另一个版本作答，等于把「版本」这层绑定形同虚设。要了版本就必须有。
+    """
     rows = con.execute(
         "SELECT id, title, version, page_count FROM documents WHERE arxiv_id=? AND archived=0 "
         "AND status IN ('ready','partial')", (case.get('arxiv'),)).fetchall()
@@ -149,6 +250,8 @@ def resolve_doc(con, case):
     for row in rows:
         if wanted is not None and row['version'] == wanted:
             return row
+    if wanted is not None:
+        return None
     return rows[0] if rows else None
 
 

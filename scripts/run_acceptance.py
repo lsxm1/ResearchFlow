@@ -65,8 +65,25 @@ class Report:
 
 
 def find_doc(title_kw, *, version=None, ocr=None):
-    sql = "SELECT id,title,version,page_count,status,ocr_pages,scan_pages,arxiv_id FROM documents WHERE title LIKE ?"
-    args = [f'%{title_kw}%']
+    """按标题关键词找文档；用 arxiv 编号绑死，避免 "BERT" 命中 ALBERT。
+
+    外部评审复现：find_doc('BERT') 返回的是 17 页的 ALBERT（按 page_count DESC），
+    因为 LIKE '%BERT%' 同时匹配 ALBERT。用编号替代标题模糊匹配。
+    """
+    sql = "SELECT id,title,version,page_count,status,ocr_pages,scan_pages,arxiv_id FROM documents WHERE 1=1"
+    args = []
+    arxiv = {
+        'Attention': '1706.03762', 'BERT': '1810.04805', 'Longformer': '2004.05150',
+        'RoBERTa': '1907.11692', 'T5': '1910.10683', 'ALBERT': '1909.11942',
+        'Funnel': '2006.03236', 'Fastformer': '2108.09084', 'GPT-3': '2005.14165',
+        'Few-Shot': '2005.14165', 'CLIP': '2103.00020', 'ViT': '2010.11929',
+    }.get(title_kw)
+    if arxiv:
+        sql += ' AND arxiv_id=?'
+        args.append(arxiv)
+    else:
+        sql += ' AND title LIKE ?'
+        args.append(f'%{title_kw}%')
     if version is not None:
         sql += ' AND version=?'
         args.append(version)

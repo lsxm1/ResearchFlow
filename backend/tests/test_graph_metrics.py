@@ -123,7 +123,9 @@ class StructureDiagnosisTest(unittest.TestCase):
             {'source': 'a', 'target': 'b'}, {'source': 'b', 'target': 'a'}]
         result = gm.analyse(ids, edges)
         self.assertTrue(result['diagnosis']['cycle'])
-        self.assertIn('引用环', result['diagnosis']['note'])
+        # 引用环不必然等于解析错（ALBERT v6 与 T5 v4 互引是真实存在的），
+        # 文案改成中性：提示可能是修订版本互引，也可能是解析问题。
+        self.assertIn('环状引用', result['diagnosis']['note'])
 
     def test_disconnected_blocks_are_reported(self):
         ids = ['a', 'b', 'c', 'd', 'e', 'f']

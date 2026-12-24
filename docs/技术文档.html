@@ -219,13 +219,13 @@ figcaption em { font-style: normal; }
 <tr>
 <td>3.3 内文引用双向跳转</td>
 <td>正文 [n] 能定位条目，条目能反查正文页</td>
-<td>40 条参考文献，59 处正文标记，反查表 36 条</td>
+<td>40 条参考文献，66 处正文标记，反查表 40 条</td>
 <td>PASS</td>
 </tr>
 <tr>
 <td>3.3 图谱与基石判定</td>
 <td>节点 ≥3 且基石有理由</td>
-<td>20 节点 69 边 7 基石</td>
+<td>20 节点 69 边 5 基石 + 2 桥接</td>
 <td>PASS</td>
 </tr>
 <tr>
@@ -594,6 +594,11 @@ figcaption em { font-style: normal; }
    p9 Table 3 的 <code>65</code> 与 <code>213</code> 落在不同行 bbox，高亮不再错位。新增 <code>tests/test_tables.py</code> 守卫。</p>
 </li>
 </ol>
+<p><strong>对比摘要读 excerpts</strong>（外部评审 P0）：训练步数/耗时这类复合字段的结果只存在 <code>cell['excerpts']</code>
+（每项一个 <code>label</code> + <code>display</code> 值 + 原文 <code>quote</code>），顶层 <code>quote</code> 为空。旧摘要只读顶层 <code>quote</code>，
+于是 BERT 明明有 <code>1,000,000 steps</code> 却被写成「未找到」。现在 <code>_cell_parts</code> 先读 excerpts 的
+<code>display/quote</code>，再回退顶层 quote；<code>compare_papers</code> 返回的 <code>cmp-summary</code> 证据里会带出
+<code>训练步数：1,000,000 steps</code>。复测 12 题对照实验与第二轮独立脚本 <code>test_compare_summary</code> 通过。</p>
 <h4 id="435">4.3.5 图注与图块配对</h4>
 <p>"可解析……图表"不只要求图能定位。图块与图注（<code>caption</code>）分开抽取时，二者在库里没有关联，
 读者看到图注还得自己找图。<code>intext.pair_figures_captions()</code> 用版式约束做同页配对：</p>
@@ -653,6 +658,9 @@ figcaption em { font-style: normal; }
 - 同一结论里出现的两个变体标签，若与其在证据中的绑定关系相反（base↔large 对调、steps↔epochs 对调），判冲突并打回；
 - 证据里本来就存在两套数字时不硬判"错"，只要求结论的归属与至少一段证据一致。</p>
 <p>新增 <code>AttributionTest</code> 覆盖"对调必须拦、正确放行、单变体不误杀"。</p>
+<h4 id="445-">4.4.5 变体-数值绑定（真实论文写法）</h4>
+<p>外部评审用真实 BERT 第 3 页证据复测：原文写作 <code>BERTBASE (L=12, H=768, A=12, Total Parameters=110M) and BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M)</code>，旧变体表只认 <code>BERT-base</code> / <code>base model</code>，于是 <strong>BERT-base has 340M parameters</strong> 这类错误被放行。
+现在：归一化把紧连写法（<code>BERTBASE</code>/<code>BERTLARGE</code>，全大写）拆成 <code>bert base</code>；同句内按「变体 → 后面第一个带单位的数值」建立 <code>{base: 110M, large: 340M}</code> 绑定表（括号里的 <code>L=12</code>、<code>H=768</code> 裸数字不抢绑定）；答案的变体-数值与原文绑定不一致即拒绝。正例放行、对调/中文写法/<code>BERTLARGE has 110M</code> 均拦截。</p>
 <h3 id="45-prompt-guardrails">4.5 Prompt 与 Guardrails</h3>
 <h4 id="451-prompt">4.5.1 Prompt 版本库</h4>
 <p><code>prompts.py</code> 里每条规则都记录加入时间与原因。例如"不要用常识补全"这条，注释写的是实测发现模型会在检索为空时用训练记忆编造硬件配置。</p>
@@ -745,7 +753,7 @@ HEAD 与每条规则的原因。</p>
 <li>反向：从 References 条目反查哪些块引用了它；</li>
 <li><strong>对不上的编号不做成可点</strong>，而是如实列出。作者–年份制的论文不猜编号。</li>
 </ul>
-<p>实测 Transformer v7：40 条参考文献、59 处正文标记、反查表覆盖 36 条。</p>
+<p>实测 Transformer v7：40 条参考文献、66 处正文标记、反查表覆盖 40 条。</p>
 <figure><img alt="图 4 结构阅读中的引用条目" src="B3a_跳到参考文献条目.png"><figcaption><em>图 4　结构·引用视图：参考文献条目直接标出「正被引用 n 次」与「回到正文第 N 页」，对不上的编号不做成可点。</em></figcaption></figure>
 <p>不做"猜"是刻意的：与其猜一个页码相近的条目把人带过去，不如承认这条没解析出来。</p>
 <h3 id="53-future-work">5.3 图谱：四中心性互证与 Future Work 四态</h3>
@@ -804,7 +812,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 - 引用编号/年份不进信息词；共享实词门槛 2→3 <strong>且必须共享短语</strong>；点名了模型/系统的方向，证据句必须也提到它；
 - 候选池排除"带 <code>et al.</code> 又不带第一人称"的综述引用句；模型复核要求返回 <code>confidence</code>，<strong>只采信 <code>high</code></strong>，
   且提示写明"只认该论文自己做的工作，同主题相关工作不算"；发布声明句（<code>we release / publicly available</code>）两边都排除。</p>
-<p>全库实测（22 篇，12-24 重算）：原文自述方向 <strong>50 条</strong>，去重后 <strong>40 条 idea</strong>（合并 10 条）；
+<p>全库实测（22 篇，12-24 重算）：原文自述方向 <strong>50 条</strong>，去重合并 6 条后剩 <strong>44 条</strong>，展示前 40 条（4 条超出展示上限）；
 判定为 <strong>0 solved / 0 partial / 0 open / 40 unchecked</strong>——收紧后模型复核跑了 12 次（预算封顶），没有一条达到
 "明确回应"的采信门槛，原判 11 条 solved 的经复核全是假阳性。unchecked 占满不是机制失效：机制是否工作
 由受控用例 <code>scripts/demo_future_work.py</code> 验证（2019 年提出句 + 2020 年后继论文的明确成果句 → 判 solved 并贴出证据句）。</p>
@@ -964,7 +972,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>22 篇文献图谱</td>
-<td>20 节点 69 边，实时计算无卡顿</td>
+<td>20 节点 69 边（5 基石 + 2 桥接），实时计算无卡顿</td>
 </tr>
 <tr>
 <td>后端回归</td>
@@ -1008,7 +1016,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <p>同一套检索接口下双后端可切换：模型缺失或推理失败自动降级，RRF 融合与上层代码不变，后端状态在 <code>/api/health</code> 如实暴露。同时公开"换成语义后端后 12 题命中率没有提升"的结果——把能力升级与效果归因分开陈述。</p>
 <h3 id="72">7.2 应用创新点</h3>
 <p><strong>（1）版本演进的"仅编号移位"单独统计</strong></p>
-<p>v1 与 v7 对比时，参考文献重新编号会让大量句子看起来"变了"。把"仅编号移位"从"实质改写"里分离出来（24 vs 112），差异报告才可用。</p>
+<p>v1 与 v7 对比时，参考文献重新编号会让大量句子看起来"变了"。把"仅编号移位"从"实质改写"里分离出来（24 vs 115），差异报告才可用。</p>
 <p><strong>（2）引用跳转的"无损"标准</strong></p>
 <p>不是跳到 References 首页，而是跳到第 12 页那一条并高亮。对不上的编号不做成可点——宁可承认没解析出来，也不猜一个相近的条目带人过去。</p>
 <p><strong>（3）对比表的缺项语义化</strong></p>
@@ -1028,7 +1036,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <li>六大功能模块全覆盖，官方测试用例 11/11 通过（1 项 SKIP 已如实标注）</li>
 <li>323 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
 <li>在线演示可用，Agent 模式端到端跑通；Docker 镜像在 CI 内实际构建并起容器通过冒烟</li>
-<li>图谱在 22 篇规模下成型：20 节点、69 边、7 基石</li>
+<li>图谱在 22 篇规模下成型：20 节点、69 边、5 基石 + 2 桥接</li>
 <li>四份可复核的实验：图谱指标外部效度（ρ 0.557/0.543/0.388）、Agent 价值对照（公平化重跑：基线 12/12 vs Agent 12/12，步数 1 vs 2.1、耗时 1.7s vs 5.0s）、
   定位成本（12 题需逐页确认 76 页 vs 系统 1 个锚点页）、表格检索三处修复前后的对照</li>
 <li>并发写库偶发已根治（<code>connect()</code> 层 RLock，失败用例 60/60 通过）</li>
