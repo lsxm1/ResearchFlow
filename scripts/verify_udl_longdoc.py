@@ -135,8 +135,8 @@ def main():
         print(f'  p{p}: {(txt["text"][:80] if txt else "（无段落块）")!r}')
 
     if args.with_model:
-        from fastapi.testclient import TestClient
         from app.main import app
+        from fastapi.testclient import TestClient
         client = TestClient(app)
         q = 'What is the main idea of batch normalization in this book?'
         r = client.post('/api/tasks', json={'question': q, 'document_ids': [doc_id]})

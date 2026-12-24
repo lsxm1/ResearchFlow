@@ -565,7 +565,6 @@ def attribution_conflict(answer: str, pool: str) -> str:
         a_numbers = numbers_in(sentence)
         if not a_numbers:
             continue
-        a_metrics = metrics_in(sentence)
         a_variants = variants_in(sentence)
         for number in sorted(a_numbers):
             related = [part for part in clauses if number in numbers_in(part)]

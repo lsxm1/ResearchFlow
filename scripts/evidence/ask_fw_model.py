@@ -1,8 +1,12 @@
 """让模型逐条判断：词面判据判 solved 的这三条，后继论文是否真的做掉了它。"""
-import sys, json
+import json
+import sys
+
 sys.path.insert(0, 'backend')
 from app.agent import call_model
-cases = json.load(open('/tmp/fw_solved_word.json', encoding='utf-8'))
+
+with open('/tmp/fw_solved_word.json', encoding='utf-8') as fh:
+    cases = json.load(fh)
 for c in cases:
     prompt = {
         'idea': c['idea'],

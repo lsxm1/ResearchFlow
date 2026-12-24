@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'backend'))
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'docs' / 'FutureWork_真实正例.md'))
-    args = ap.parse_args()
+    ap.parse_args()
     con = sqlite3.connect(ROOT / 'data_test' / 'researchflow.sqlite3')
     con.row_factory = sqlite3.Row
     rows = list(con.execute('SELECT * FROM future_work_checks'))

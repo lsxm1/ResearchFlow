@@ -123,10 +123,6 @@ def check(case, answer):
     for _, options in case['must']:
         if not any(o.lower() in text for o in options):
             return False, f'缺 {options[0]}'
-    # may: 允许的额外线索（任一出现即可，不出现也不扣）——用于「多步补充检索」这种
-    # 答案可能是同义转述的题（如 T5 最大模型 11B / 11-billion 两种写法都行）。
-    for _, options in case.get('may', []):
-        pass
     if case.get('reject_if_agree') and re.search(case['reject_if_agree'], text):
         return False, '同意了错误前提'
     if case.get('ok_fn'):
@@ -163,11 +159,11 @@ def baseline_answer(question, doc_ids):
 
 def run_once(mode):
     os.environ['RF_MODEL_MODE'] = 'openai_compatible' if mode == 'agent' else 'disabled'
+    import evaluate_agent_value as ev
     from app.config import model_config
     from app.db import connect, init_db
     from app.main import app
     from fastapi.testclient import TestClient
-    import evaluate_agent_value as ev
 
     init_db()
     client = TestClient(app)
