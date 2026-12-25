@@ -382,8 +382,15 @@ class AttributionTest(unittest.TestCase):
         for phrase in ('第 7 页 5.2 节', '第 7 页（5.2 节）', '第 7 页，第 5.2 节'):
             self.assertEqual(numbers_in(phrase + '，训练了 3.5 天。'), {'3.5'}, phrase)
         self.assertIn('5.2', numbers_in('实际用时 5.2 小时。'))
-        # Unicode 科学计数法 10−9（U+2212）是一个指数，不能拆出 9 当成实验数值
-        self.assertNotIn('9', numbers_in('Optimizer: ϵ = 10−9, β2 = 0.98.'))
+        # Unicode 科学计数法不能整段删掉：10⁻⁴ 与原文 10⁻⁹ 不是同一个值（第六轮复审）
+        self.assertEqual(numbers_in('ϵ = 10⁻⁹'), numbers_in('ϵ = 10−9'))
+        self.assertNotEqual(numbers_in('ϵ = 10⁻⁴'), numbers_in('ϵ = 10⁻⁹'))
+        self.assertEqual(numbers_in('ϵ = 10⁻⁹'), {'1e-09'})
+        # β₂ 这种 Unicode 下标不是数字 2；方括号引用编号 [20] 也不是事实数值
+        self.assertEqual(numbers_in('β₂ = 0.98, ε = 10⁻⁹'), {'0.98', '1e-09'})
+        self.assertEqual(numbers_in('Adam optimizer [20] with β1 = 0.9'), {'0.9'})
+        # 句末的科学计数法（"ϵ = 10−9."）不能被 NUMBER 的右边界吞掉
+        self.assertEqual(numbers_in('and ϵ = 10−9.'), {'1e-09'})
 
     def test_comparison_answer_with_lowercase_after_period_is_not_flagged(self):
         """答案 "…(16 TPU chips total). schedule — …" 的 ". s" 不能被当成 steps 的 s。"""

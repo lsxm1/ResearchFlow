@@ -117,7 +117,7 @@ RF_DATA_DIR=data_test python scripts/evaluate_agent_value.py --mode agent
 RF_DATA_DIR=data_test python scripts/measure_lookup_cost.py
 ```
 
-当前状态：**340 项通过（6 skip，约 15 秒）**、ruff 全绿、官方用例 12/12；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
+当前状态：**340 项（334 通过、6 跳过、0 失败，约 15 秒）**、ruff 全绿、官方用例 12/12；GitHub Actions 三个 job（`backend` / `frontend` / `docker`）全绿，其中 `docker` 会真实 `docker build` 后起容器跑 `scripts/docker_smoke.py`。
 
 ### 实验与审计记录
 

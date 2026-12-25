@@ -239,16 +239,14 @@ _STEP_VALUES = (
     ('1000000', ('1000000', '100万', '一百万', '1m', '1 million', '百万')),
 )
 
-# 标签 → 该标签下出现就属于错配的步数（第五轮复审反例："base 30 万步、big 10 万步"）
-_STEP_LABEL_WRONG = (
-    (r'(?<![a-z-])base\b', '300000'),
-    (r'(?<![a-z-])big\b', '100000'),
-)
+# 三组归属（见 _steps_pair_conflict）：base→10 万、big→30 万、BERT（含 bert-base/bert-large）→100 万。
+# 第六轮复审反例："Transformer base 训练 1,000,000 步…BERT 训练 100,000 步"、"BERT 10 万步"。
+# BERT 组错配判定：该分句里唯一一个步数是 10 万或 30 万。
 
 
 def _step_numbers(segment: str) -> set:
     """片段里出现的训练步数（规范成 100000 / 300000 / 1000000）。"""
-    text = re.sub(r'(\d)\s*万', r'\1万', (segment or '').lower().replace(',', '').replace('，', ''))
+    text = (segment or '').lower().replace(',', '').replace('，', '')
     hits = set()
     for canon, forms in _STEP_VALUES:
         for form in forms:
@@ -263,27 +261,51 @@ def _step_numbers(segment: str) -> set:
 
 
 def _steps_pair_conflict(answer: str) -> str:
-    """答案是否把 Transformer base/big 的步数明确配反（第五轮复审 P2 反例）。
+    """答案是否把训练步数的归属写反（第五轮/第六轮复审反例）。
 
-    只在"标签后紧跟的同一分句里只有一个步数、且正好是错的"时判冲突：
-    - "base 30 万步、big 10 万步" → 冲突；
-    - "base 10 万步、big 30 万步" → 不冲突；
-    - "base and big models for 100,000 and 300,000 steps"（一句里两个数）→ 不判，避免误杀；
-    - "bert-base" 里的 base 不算标签（防止把 BERT-base 的参数量当步数比对）。
+    三组归属分别核对（读标签后的同一分句，到下一个标签/句号/顿号为止）：
+      - base 只能是 10 万；big 只能是 30 万；BERT（含 bert-base/bert-large）只能是 100 万。
+    覆盖的写法：
+      - "base 30 万步、big 10 万步"（顿号/逗号分隔）
+      - "Transformer base：300,000 步，big：100,000 步"（冒号+逗号；标签前可有 Transformer）
+      - "Transformer base 训练 1,000,000 步…BERT 训练 100,000 步"（带"训练"；BERT 组反例）
+      - "for base and 300,000 steps (3.5 days) for big models"（并列句：标签后紧跟
+        and/和/与 时数值属于后面的标签 → 跳过，验收实测撞到过的误杀）
+    只在该分句里**有且只有一个步数**时判：一句里并列两个数（"base and big use 10 万和 30 万"）
+    与"该分句里没有步数"都跳过，避免误判。
     """
     text = (answer or '').lower().replace(',', '').replace('，', '')
-    for label_re, wrong in _STEP_LABEL_WRONG:
-        for m in re.finditer(label_re, text):
-            tail = text[m.end():m.end() + 60]
-            tail = re.split(r'[.;；。\n、,，:：]|'
-                            r'\b(?:big|base|bert|large|small|transformer|while|whereas)\b', tail)[0]
-            # "…for base and 300,000 steps (3.5 days) for big models"：并列结构里数值属于后面的标签，
-            # 不是 base 的；标签后面紧跟 and/和/与/及 时跳过，避免误杀（验收实测撞到）。
-            if re.match(r'\s*(?:and|&|和|与|及)(?:\s|$)', tail):
-                continue
-            nums = _step_numbers(tail)
-            if len(nums) == 1 and wrong in nums:
-                return f'{m.group(0)} 后紧跟 {sorted(nums)[0]}'
+    label = (r'(?:transformer\s+)?(?:bert-?base|bert-?large|bertbase|bertlarge|base|big)'
+             r'|(?<![a-z-])bert(?![a-z])')
+    marks = list(re.finditer(label, text))
+    for i, m in enumerate(marks):
+        # 标签名归一（"Transformer base" → base；"BERT-base" → bert-base 组 → 按 BERT 判）
+        name = re.sub(r'^transformer\s+', '', m.group(0))
+        if name.startswith('bert'):
+            wrong = ('100000', '300000')
+            who = name
+        elif name == 'base':
+            wrong = ('300000',)
+            who = 'base'
+        elif name == 'big':
+            wrong = ('100000',)
+            who = 'big'
+        else:
+            continue
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        tail = text[m.end():min(end, m.end() + 80)]
+        # 值跟着下一个标签走（"base 和 30 万步"）：标签后紧跟 and/和/与/及 就跳过
+        if re.match(r'\s*(?:and|&|和|与|及)(?:\s|$)', tail):
+            continue
+        # 标签后可能紧跟冒号（"base：300,000 步"）：先剥掉冒号，分句才从数值开始；
+        # 顿号/逗号/分号/句号/换行才是分句边界。
+        seg = re.split(r'[.;；。\n、;]', tail.lstrip(' :：'))[0]
+        # 中文连写（"300000 步big"：逗号被合并后"步"与下一个标签之间没有空格）：
+        # 删掉汉字而不是截断——否则 "base 训练 300,000 步" 在"训练"处就被截没了。
+        seg = re.sub(r'[\u4e00-\u9fff]+', ' ', seg)
+        nums = _step_numbers(seg)
+        if len(nums) == 1 and nums.pop() in wrong:
+            return f'{who} 后紧跟错误步数'
     return ''
 
 

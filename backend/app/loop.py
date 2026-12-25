@@ -406,7 +406,7 @@ def trim(text: str, limit: int = TOOL_RESULT_CHARS, anchor: str = '') -> str:
 NUMBER = re.compile(
     r'(?<![\dA-Za-z\-_.])'
     # 科学计数法优先：'1e-4' 是学习率最常见的写法，不单独识别会整个漏掉
-    r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?(?:e[-+]?\d+)?)'
+    r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)'
     # 后面必须是真正的分隔（空白/标点/结尾/汉字），不能是 '.' 或数字。
     # 单位两处分支（金额/倍率/百分比）：
     # ① 字母倍率紧跟数字且后面不能再接字母：否则 "5040 minutes" 的 m 被当 million
@@ -416,11 +416,41 @@ NUMBER = re.compile(
     r'(?:\s*(billion|million|thousand|k|m|b)(?![A-Za-z])'
     r'|\s*(万|亿)'
     r'|\s*%'
-    r'|(?=\s|$|[-–—,;:)\]）】，。；：、（【]|[\u4e00-\u9fff]|=))', re.I)
+    r'|(?=\s|$|[.。]|[-–—,;:)\]）】，；：、（【]|[\u4e00-\u9fff]|=))', re.I)
 
 # 下标不是数值：β1、β2、P100 里的数字说的是"哪个"，不是"多少"。
 # 不排除会把 'β1 = 0.9' 拆出孤立的 '1'，让正确答案因"1 不在原文"被判编造（实测）。
-SUBSCRIPT = re.compile(r'[βγαλθμσφ]\s?\d+')
+# 第六轮复审：β₂（下标是 Unicode 上标数字 "₂" 等）同样要吃掉，
+# 否则 "β₂ = 0.98" 里的 ₂ 会被当成数字 2，正确草稿被拒（"2 不在原文"）。
+SUBSCRIPT = re.compile(r'[βγαλθμσφ]\s*[₀₁₂₃₄₅₆₇₈₉\d]+')
+
+# Unicode 科学计数法：10⁻⁹（上标）/ 10−9（U+2212 减号）/ 10–9 / 10‐9；以及 10 的 10 的幂次写法。
+_SCI_POW = re.compile(
+    r'(?<![\d.])10(?:\s*[⁻⁺−–‐‑]\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*[−–‐‑]\s*\d{1,2}|[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+)')
+_SUPERSCRIPT = str.maketrans({'⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5',
+                              '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+',
+                              '−': '-', '–': '-', '‐': '-', '‑': '-'})
+
+
+def _normalize_sci(text: str) -> str:
+    """把 10⁻⁹ / 10−9 这类写法换成 `1e-9`，让数字抽取器把它当成**一个数**。
+
+    第六轮复审：上一版直接删掉表达式，导致 ε=10⁻⁴（错误）也放行。
+    写法上只认「10 后紧跟显式符号 + 1~2 位指数」或「10 后紧跟一串上标」：
+    不会误伤 "10-20" 这种区间（数字间是 ASCII 连字符，不在此列）。
+    """
+    def repl(match):
+        raw = match.group(0)
+        rest = raw[2:]      # 去掉前导 "10"
+        # "10" 后面全是上标：10⁻⁹ / 10⁹
+        if rest and all(ch in '⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺' for ch in rest):
+            return '1e' + rest.translate(_SUPERSCRIPT)
+        rest = rest.translate(_SUPERSCRIPT).strip()
+        rest = rest.lstrip('−–‐‑').lstrip('-') or rest
+        sign = '-' if ('−' in raw or '–' in raw or '‐' in raw or '‑' in raw or raw[2:].lstrip()[:1] in '−–‐‑') else ''
+        digits = ''.join(ch for ch in rest if ch.isdigit())
+        return f'1e{sign}{digits}' if digits else match.group(0)
+    return _SCI_POW.sub(repl, text or '')
 
 
 def numbers_in(text: str) -> set[str]:
@@ -445,6 +475,10 @@ def numbers_in(text: str) -> set[str]:
     # 注意 '1.5' 的小数点不能当序号：'.' 后面必须紧跟空白才算。
     # 前导字符要含全角标点，否则"（1）"前的"："不匹配。
     text = re.sub(r'(?:(?<=^)|(?<=[\s,;:，；：、]))\d{1,2}(?:\)|\.(?=\s))', ' ', text)
+    # 科学计数法先归一成 "1e-9" 再处理下标/型号：否则同一句里 "ϵ = 10−9" 的 9
+    # 会被 β1 的下标规则当成下标连带吃掉（实测 "β1 = 0.9, β2 = 0.98 and ϵ = 10−9"
+    # 抽不出 10⁻⁹）。
+    text = _normalize_sci(text or '')
     # 下标编号（β1、β2、ε1）不是"多少"，是"哪一个"。先剔除再抽数值。
     text = SUBSCRIPT.sub(' ', text)
     # P100 / A100 / V100 里的数字是型号，不是数量。只在前后都没有字母时才算数值。
@@ -454,11 +488,7 @@ def numbers_in(text: str) -> set[str]:
     # 2^11 的 11 与 T5-11B 的 11 被当成事实数字，裁判判"11 不在引用原文中"，
     # 正确答案被打回三次。指数整段去掉，字母-数字混写的型号整段去掉。
     text = re.sub(r'\d+\s*\^\s*\d+', ' ', text)
-    # Unicode 写法的科学计数法同样是指数不是两个数值："ϵ = 10−9"（U+2212 减号）、"10⁻⁹"。
-    # 实测：对比题草稿引用优化器超参 "10−9" 被拆成 10 与 9，裁判判 "9 不在引用的原文中"，
-    # 正确草稿被打回、随后重复调用同一工具空转到预算耗尽（第五轮整改后重跑验收时撞上）。
-    text = re.sub(r'\d+\s*[−]\s*\d+', ' ', text)
-    text = re.sub(r'\d+\s*[⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹]+', ' ', text)
+    # （科学计数法已在函数开头归一成 1e-9，见 _normalize_sci 与第六轮复审说明）
     text = re.sub(r'\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z][A-Za-z0-9]*\b', ' ', text)
     text = re.sub(r'\b[A-Za-z]+-\d+\b', ' ', text)
     # 表格/图表引用编号 "Table 1"、"Figure 3"、"Sec. 2.1" 不是事实数值。
@@ -481,6 +511,10 @@ def numbers_in(text: str) -> set[str]:
     # 省略“第”的层级节号。保留普通小数及“节点”等计量词前的数字。
     text = re.sub(r'(?<![\w.])\d+(?:\.\d+)+\s*节(?!点|能|拍)', ' ', text)
     text = re.sub(r'第\s*\d+(?:\s*[-–、,，]\s*\d+)*\s*[页章]', ' ', text)
+    # 方括号引用编号 "[20]"（原文里的参考文献上标）与 (Smith et al., 2020) 里的年份
+    # 不是事实数值。第六轮复审实测：真实原文 "Adam optimizer [20] with β1 = 0.9, β2 = 0.98
+    # and ϵ = 10⁻⁹" 抽出的 20 既不是答案里的事实数字，也把 10⁻⁹ 的对齐搅乱。
+    text = re.sub(r'\[\s*\d{1,3}(?:\s*[-–,，]\s*\d{1,3})*\s*\]', ' ', text)
     out = set()
     for match in NUMBER.finditer(text or ''):
         digits = (match.group(1) or '').replace(',', '')
