@@ -424,12 +424,13 @@ NUMBER = re.compile(
 # 否则 "β₂ = 0.98" 里的 ₂ 会被当成数字 2，正确草稿被拒（"2 不在原文"）。
 SUBSCRIPT = re.compile(r'[βγαλθμσφ]\s*[₀₁₂₃₄₅₆₇₈₉\d]+')
 
-# Unicode 科学计数法：10⁻⁹（上标）/ 10−9（U+2212 减号）/ 10–9 / 10‐9；以及 10 的 10 的幂次写法。
+# 第七轮复审：`10–20 epochs`（en dash 区间）曾被当成 1e-20。en dash/连字符按区间处理，不参与负指数；
+# 明确是负指数的写法只剩两种：U+2212 减号（−）后跟数字，或 Unicode 上标（10⁻⁹ / 10⁻⁴）。
 _SCI_POW = re.compile(
-    r'(?<![\d.])10(?:\s*[⁻⁺−–‐‑]\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*[−–‐‑]\s*\d{1,2}|[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+)')
+    r'(?<![\d.])10(?:[⁻⁺]\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+|⁻?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*[−]\s*\d{1,2})')
 _SUPERSCRIPT = str.maketrans({'⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5',
                               '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+',
-                              '−': '-', '–': '-', '‐': '-', '‑': '-'})
+                              '−': '-', '‐': '-', '‑': '-'})
 
 
 def _normalize_sci(text: str) -> str:
@@ -462,6 +463,15 @@ def numbers_in(text: str) -> set[str]:
     """
     # 引用编号 P1..P99（含 P10+ 两位）不是事实数字；三位以上跳过，因为有 P100 GPU 型号。
     text = re.sub(r'\b[PD]\d{1,2}\b', ' ', text or '')
+    # 纠错题的否定复述（"10⁻⁹（不是 10⁻⁴）" / "10⁻⁹，而非 ε = 10⁻⁴"）：
+    # 括号里的"不是 X"与"而非 X"是题设里被否定的值，不是答案主张的事实数值。
+    # 第七轮复审：模型答对 ε=10⁻⁹ 却在括号里复述了 10⁻⁴，整个正确答案被裁判打回三次。
+    # 只剔除**否定短语里**的数值；"10⁻⁴（不是 10⁻⁹）"（否定了正确值）仍会因 10⁻⁴ 裸奔被拒。
+    text = re.sub(r'[（(]\s*(?:不是|并非|非|而不是|而非|而不是|并非为|不为|not|rather\s+than)\s*[^）)]*[）)]',
+                  ' ', text)
+    # 否定复述的第二种写法（"10⁻⁹，而非 ε = 10⁻⁴"）：只吃否定连接词后面**到下一个逗号/句号为止**的
+    # 那一小段（"不是 300 万步，而是 100 万步" 里要保住"而是 100 万步"）。
+    text = re.sub(r'(?:而不是|而非|不是|并非|rather\s+than)\s*[^，,。；;\n]*', ' ', text)
     # 千分位先合并成一个数：中文答案常写 "100,000步"（逗号后紧跟汉字），
     # 而 NUMBER 的右边界只认空白/标点，会把 100,000 拆成 100 和 000。
     # 实测：正确答案"base 模型 100,000 步"被判成"数值 100 不在原文中"。
@@ -506,11 +516,13 @@ def numbers_in(text: str) -> set[str]:
     text = re.sub(r'\bpages?\s+\d+(?:\s*[-–,]\s*\d+)*(?:\s+and\s+\d+)?\b', ' ', text, flags=re.I)
     text = re.sub(r'\b(?:pp\.?)\s*\d+(?:\s*[-–]\s*\d+)?\b', ' ', text, flags=re.I)
     # 中文答案里的"第 6 页 / 第 14、15 页 / 第 3.6 节"
-    # 节号可以带点号（第 3.1 节），页号是整数：两种分开吃，复合节号里的 1 也要去掉
+    # 节号可以带点号（第 3.1 节），页号是整数：两种分开吃，复合节号里的 1 也要去掉。
+    # 第七轮复审："第7页5.2节"（无空格连写）时，先替换节号再替换页号才会留下 5.2——
+    # 所以先把"第 N 页"吃掉，再吃"第 x.y 节"。
+    text = re.sub(r'第\s*\d+(?:\s*[-–、,，]\s*\d+)*\s*[页章]', ' ', text)
     text = re.sub(r'第\s*\d+(?:\.\d+)*\s*节', ' ', text)
     # 省略“第”的层级节号。保留普通小数及“节点”等计量词前的数字。
     text = re.sub(r'(?<![\w.])\d+(?:\.\d+)+\s*节(?!点|能|拍)', ' ', text)
-    text = re.sub(r'第\s*\d+(?:\s*[-–、,，]\s*\d+)*\s*[页章]', ' ', text)
     # 方括号引用编号 "[20]"（原文里的参考文献上标）与 (Smith et al., 2020) 里的年份
     # 不是事实数值。第六轮复审实测：真实原文 "Adam optimizer [20] with β1 = 0.9, β2 = 0.98
     # and ϵ = 10⁻⁹" 抽出的 20 既不是答案里的事实数字，也把 10⁻⁹ 的对齐搅乱。
@@ -1200,6 +1212,8 @@ class AgentRun:
         # 工具返回的标注：证据 id → 工具生成时给出的提示（如 compare_papers 的"对应 P 编号"
         # 与字段名）。用于给对比表 key_facts 标 ref；工具执行时由 run() 记录。
         self._ref_facts: dict[str, dict] = {}
+        # 字段覆盖检查（第七轮复审）：记下"某篇缺证据时是否已补查过"，同一缺项只补查一次。
+        self._coverage_nudged: set[str] = set()
         self._known_docs = set(self.document_ids)
         self._initial_docs = set(self.document_ids)   # 本次任务开始时就能检索的论文
         # 入口护栏：请求本身越过学术诚信边界时先说明，再照常作答。
@@ -1302,6 +1316,73 @@ class AgentRun:
             return False
         # 没有数值时，长答案通常是定性叙述，也不该按"没找到"处理。
         return len(text) <= 120
+
+    # ---- 字段覆盖检查（第七轮复审 P0）----
+    # 实测：问"核实两篇论文的步数并列出各自训练设备"，第一次检索没带 hardware，
+    # 8 条结果里没有 BERT 硬件（其实在第 13 页 A.2），模型却在答案里断言"BERT 未报告训练设备"，
+    # 裁判还放行了。失败源于"漏查"而非"原文没有"。
+    # 这里在作答被放行前核对：答案里明确断言"某篇论文未报告/未给出某个字段"，
+    # 而该字段没有出现在任何已检索到的证据里 → 补查一次（一次检索式），再作答。
+    _MISSING_CUE = (
+        '未报告', '未给出', '未提及', '未说明', '没有报告', '没有给出', '没有提供',
+        'not report', 'does not report', "doesn't report", 'not mention', 'not state',
+        'not provide', 'not specified', 'no mention', '未找到', '未披露', '未列出',
+    )
+
+    def _claim_field_coverage_miss(self, answer: str) -> tuple[str, str] | None:
+        """答案里有没有"某篇没给某字段"的断言，而该字段其实从未被检索过。
+
+        返回 (doc_id, 字段组) 或 None。字段组：hardware / schedule。
+        判据刻意保守：只在答案**明确断言缺失**、且该字段在全部证据里一次都没出现时才补查；
+        字段已出现但模型没找到 → 不补查（再次检索也大概率一样，白烧一步预算）。
+        """
+        text = (answer or '').lower()
+        if not any(cue in text for cue in self._MISSING_CUE):
+            return None
+        # 字段组：题面问到的字段（anchor_terms 已覆盖中英），再看哪些字段在证据里完全没出现
+        from .compare_plan import requested_fields  # 局部导入，避免循环依赖
+        fields = list(requested_fields(self.question) or [])
+        groups = {
+            'hardware': ('hardware', ('cloud tpu', 'tpu', 'p100', 'v100', 'gpu', '训练设备', '训练硬件', 'tpu 芯片')),
+            'schedule': ('schedule', ('100000 steps', '100,000', '300000', '300,000', '1000000', '1,000,000',
+                                      '1m steps', '训练步数', '步数', '迭代')),
+        }
+        corpus = ' '.join((e.get('text') or '') for e in self.state.evidence).lower()
+        for field_key in fields:
+            if field_key not in groups:
+                continue
+            _, cues = groups[field_key]
+            if any(c in corpus for c in cues):
+                continue  # 该字段的证据已在池里，不算漏查
+            # 答案里断言缺的是哪篇论文：按论文简称找
+            for doc_id in self.document_ids:
+                name = self._doc_short_name(doc_id)
+                if not name:
+                    continue
+                if name.lower() in text or doc_id.lower() in text:
+                    return doc_id, field_key
+        return None
+
+    def _doc_short_name(self, doc_id: str) -> str:
+        """从证据里取这篇论文的简称（如 BERT / Transformer），取不到就返回空。"""
+        for e in self.state.evidence:
+            if e.get('document_id') == doc_id:
+                title = (e.get('title') or '').strip()
+                if title:
+                    return title.split(':')[0][:24]
+        return ''
+
+    def _coverage_nudge(self, answer: str) -> tuple[str, str] | None:
+        """返回补查指令（给模型）或 None。"""
+        miss = self._claim_field_coverage_miss(answer)
+        if not miss:
+            return None
+        doc_id, field = miss
+        key = f'{doc_id}|{field}'
+        if key in self._coverage_nudged:
+            return None          # 同一缺项只补查一次
+        self._coverage_nudged.add(key)
+        return doc_id, field
 
     def _finalize(self, started):
         """预算用尽后的收尾：让模型看着已有证据做最后一次判断。
@@ -1851,6 +1932,25 @@ class AgentRun:
                                              (f'裁判放行，引用 {len(verdict_args.get("refs") or [])} 条证据'
                                               if verdict['ok'] else f'裁判打回：{verdict["why"][:60]}')))
                 if verdict['ok']:
+                    # 字段覆盖检查（第七轮复审）：答案断言"某篇未报告 X"，而 X 从未被检索过 →
+                    # 不直接放行，让它补查一次 X（一次 search_evidence），再作答。
+                    # 字段已在证据池里 / 已补查过一次 → 不拦，避免白烧步数。
+                    nudge = self._coverage_nudge(str(verdict_args.get('answer') or ''))
+                    if nudge and index < MAX_STEPS:
+                        doc_id, field = nudge
+                        name = self._doc_short_name(doc_id) or doc_id
+                        self.state.feedback = (
+                            f'Before you finalize: your answer says {name} does not report the {field}, '
+                            f'but no evidence about the {field} of {name} has been retrieved yet. '
+                            f'Do ONE more search_evidence scoped to document {doc_id} for its {field} '
+                            f'(e.g. query "{field} {name}") and then answer with what the paper actually says. '
+                            f'If the paper really does not report it, say "本次检索未找到" and cite the '
+                            f'evidence you checked.')
+                        self.state.steps.append(Step(index, 'coverage', {}, '字段覆盖检查：答案断言缺证据但未检索过该字段',
+                                                     '', int((time.monotonic() - t0) * 1000), None,
+                                                     f'字段覆盖检查｜{name} 的 {field} 尚未检索，先补查一次',
+                                                     f'提示模型补查 {field} 后再作答'))
+                        continue
                     self.state.answer = str(verdict_args.get('answer') or '')
                     self.state.refs = [str(r).strip().upper() for r in (verdict_args.get('refs') or [])]
                     # 答案本身在说"没找到"时，状态应是 no_answer 而不是 completed。

@@ -797,6 +797,70 @@ class CriticRefsWriteBackTest(unittest.TestCase):
         self.assertEqual(run.steps[-1].args.get('refs'), ['P2'], '轨迹也要记更正后的引用')
 
 
+class CoverageNudgeTest(unittest.TestCase):
+    """第七轮复审 P0：检索没找到，却把"某篇未报告 X"写成已核验结论。
+
+    线上实测：问两篇论文的步数并列出训练设备，第一次检索没带 hardware，
+    8 条结果里没有 BERT 硬件（其实在第 13 页 A.2），模型断言"BERT 未报告训练设备"，
+    裁判还放行了。修法：作答被放行前核对——断言缺某字段、而该字段从未被检索过 →
+    提示补查一次（一次检索），再作答。
+    """
+
+    QUESTION = ('有人说 Transformer 大模型只迭代了十万次，BERT 则迭代三十万次。'
+                '请核实这两处说法，并列出两篇论文各自的训练设备和原文页码。')
+
+    def test_nudges_once_then_completes_after_retrieval(self):
+        steps = {'n': 0}
+        searched = []
+
+        def search(args):
+            searched.append(args.get('query', ''))
+            steps['n'] += 1
+            if steps['n'] == 1:
+                return {'evidence': [{'id': 's1', 'document_id': 'bert', 'page': 14,
+                                      'text': 'BERT was trained for 1M steps.', 'title': 'BERT'}]}
+            return {'evidence': [{'id': 's2', 'document_id': 'bert', 'page': 13,
+                                  'text': 'Training of BERTBASE was performed on 4 Cloud TPUs.',
+                                  'title': 'BERT'}]}
+
+        tools = {'search_evidence': {'when': 'find', 'args': {'query': 'q'}, 'run': search}}
+        answers = [
+            action('search_evidence', query='BERT training steps'),
+            action('finish', answer='BERT 未报告训练设备。BERT 训练了 1M 步。', refs=['P1']),
+            action('search_evidence', query='BERT training hardware TPU'),
+            action('finish', answer='BERT 使用 4 个 Cloud TPU，训练了 1M 步。', refs=['P1', 'P2']),
+        ]
+        run = AgentRun(self.QUESTION, tools, scripted(*answers), ['bert', 'trans']).run()
+        self.assertEqual(run.status, 'completed', run.limitation)
+        self.assertTrue(any(s.action == 'coverage' for s in run.steps), '应先触发字段覆盖检查')
+        self.assertEqual(len(searched), 2, '补查一次检索后应继续作答')
+        self.assertIn('BERT', run.answer)
+
+    def test_no_nudge_when_field_already_retrieved(self):
+        tools = {'search_evidence': {'when': 'find', 'args': {'query': 'q'},
+                                     'run': lambda args: {'evidence': [
+                                         {'id': 's1', 'document_id': 'bert', 'page': 13,
+                                          'text': 'Training of BERTBASE was performed on 4 Cloud TPUs.',
+                                          'title': 'BERT'}]}}}
+        answers = [action('search_evidence', query='BERT hardware'),
+                   action('finish', answer='BERT 使用 4 个 Cloud TPU。', refs=['P1'])]
+        run = AgentRun(self.QUESTION, tools, scripted(*answers), ['bert', 'trans']).run()
+        self.assertEqual(run.status, 'completed', run.limitation)
+        self.assertFalse(any(s.action == 'coverage' for s in run.steps))
+
+    def test_claim_miss_detection(self):
+        run = AgentRun(self.QUESTION, {}, None, ['bert', 'trans'])
+        run.state.evidence = [{'id': 's1', 'document_id': 'bert', 'page': 14,
+                               'text': 'BERT was trained for 1M steps.', 'title': 'BERT'}]
+        miss = run._claim_field_coverage_miss('BERT 未报告训练设备。')
+        self.assertEqual(miss and miss[1], 'hardware')
+        # 字段证据已在池里 → 不算漏查
+        run.state.evidence.append({'id': 's2', 'document_id': 'bert', 'page': 13,
+                                   'text': 'Training of BERTBASE was performed on 4 Cloud TPUs.',
+                                   'title': 'BERT'})
+        self.assertIsNone(run._claim_field_coverage_miss('BERT 未报告训练设备。'))
+
+
 class ComparisonPassThroughTest(unittest.TestCase):
     """对比工具的结构化产物必须一路留到出口。
 

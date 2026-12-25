@@ -68,8 +68,8 @@ class PromptCatalogTest(unittest.TestCase):
 
     def test_render_length_is_stable(self):
         """总长度锁死。措辞可以改，但要改就得同时改这个数字——强制改动被看见。"""
-        self.assertEqual(len(render(TOOLS)), 4422)
-        self.assertEqual(len(render(TOOLS_NO_COMPARE)), 3988)
+        self.assertEqual(len(render(TOOLS)), 4715)
+        self.assertEqual(len(render(TOOLS_NO_COMPARE)), 4281)
 
     def test_catalog_exposes_version_and_reasons(self):
         catalog = prompts.catalog()

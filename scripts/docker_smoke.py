@@ -46,9 +46,9 @@ def main() -> int:
 
     status, raw = get('/api/prompts')
     prompts = json.loads(raw)
-    if not isinstance(prompts.get('rules'), list) or len(prompts['rules']) < 19:
+    if not isinstance(prompts.get('rules'), list) or len(prompts['rules']) < 20:
         failures.append(f'/api/prompts 规则数不对：{len(prompts.get("rules") or [])}')
-    if int(prompts.get('version') or 0) < 7:
+    if int(prompts.get('version') or 0) < 8:
         failures.append(f'提示词版本过旧：{prompts.get("version")}')
 
     status, raw = get('/api/tools')

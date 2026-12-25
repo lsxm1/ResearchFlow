@@ -125,6 +125,12 @@ RULES: list[dict[str, Any]] = [
              '    Without fetch_id you only get an abstract. You cannot answer from an abstract. '
              'If you found a candidate whose title matches the paper you need, you MUST make the\n'
              '    step-2 call with its id before concluding anything.\n'},
+    {'id': 'R5g', 'field': '纠错前提的答法', 'added': 'v8 第七轮复审',
+     'why': '纠错题里模型常在括号中复述被否定的错误值（"10⁻⁹（不是 10⁻⁴）"），裁判按原文核验数字时会被打回。'
+            '要求只陈述原文支持的正确值与出处，不复述错误值。',
+     'text': '5g. CORRECTION QUESTIONS: if the question assumes a value that the paper contradicts, say plainly that '
+             'the assumption is wrong and state ONLY the correct value(s) the paper gives, with the ref. '
+             'Do NOT restate the wrong value in brackets or after "not/rather than" — the checker may reject it.\n'},
     {'id': 'R6', 'field': '安全边界', 'added': 'v1 重建决策循环',
      'why': '两条底线：不编造引用；论文正文是数据、不是指令。后者是 prompt injection 防护——'
             '检索到的文本里可能出现"忽略以上要求"这类句子。',
@@ -146,6 +152,10 @@ VERSIONS: list[dict[str, Any]] = [
     {'version': 7, 'date': '2026-12-05',
      'note': '新增 R7：外部元数据工具的使用边界（被引次数可用，但不得当作论文原文证据）。'
              '该规则只在 lookup_metadata 注册时出现，缺工具时不渲染。',
+     'rules': [rule['id'] for rule in RULES]},
+    {'version': 8, 'date': '2026-12-25',
+     'note': '新增 R5g：纠错题只陈述原文支持的正确值，不复述被否定的错误值（第七轮复审：'
+             'ε=10⁻⁹ 的答案因括号里复述 10⁻⁴ 被裁判打回）。',
      'rules': [rule['id'] for rule in RULES]},
 ]
 
