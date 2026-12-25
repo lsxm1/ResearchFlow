@@ -1,1169 +1,626 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-body { font-family: "Source Han Serif SC","Noto Serif CJK SC","SimSun",serif;
-       font-size: 10.5pt; line-height: 1.75; color: #1e1e1e; margin: 0; }
-h1 { font-size: 20pt; text-align: center; margin: 0 0 8mm; letter-spacing: 1px; }
-h2 { font-size: 14pt; margin: 8mm 0 3mm; padding-bottom: 1.5mm;
-     border-bottom: 1px solid #c9d3c4; page-break-after: avoid; color: #2c3a2b; }
-h3 { font-size: 11.5pt; margin: 5mm 0 2mm; page-break-after: avoid; color: #3a4a38; }
-h4 { font-size: 10.5pt; margin: 4mm 0 1.5mm; page-break-after: avoid; color: #4a5a48; }
-p { margin: 0 0 2.4mm; text-align: justify; }
-table { width: 100%; border-collapse: collapse; margin: 3mm 0 4mm; font-size: 9pt;
-        page-break-inside: avoid; }
-th { background: #eef2ea; border: 1px solid #c9d3c4; padding: 1.6mm 2mm;
-     text-align: left; font-weight: 600; }
-td { border: 1px solid #d9dfd4; padding: 1.4mm 2mm; vertical-align: top; }
-tr:nth-child(even) td { background: #fafbf8; }
-code { font-family: "Cascadia Mono","Consolas",monospace; font-size: 8.8pt;
-       background: #f3f5f0; padding: 0.4mm 1.2mm; border-radius: 2px; }
-pre { background: #f5f7f2; border: 1px solid #e0e6da; border-radius: 3px;
-      padding: 2.5mm 3mm; font-size: 8.6pt; line-height: 1.55; white-space: pre-wrap;
-      page-break-inside: avoid; }
-pre code { background: none; padding: 0; }
-blockquote { margin: 3mm 0; padding: 2mm 3mm; border-left: 3px solid #8fa885;
-             background: #f7f9f4; color: #3a4a38; }
-blockquote p { margin: 0; }
-ul, ol { margin: 0 0 2.6mm; padding-left: 6mm; }
-li { margin: 0.8mm 0; }
-hr { border: none; border-top: 1px solid #dde3d8; margin: 5mm 0; }
-strong { color: #1a2a19; }
-a { color: #31573e; text-decoration: none; }
-figure { margin: 3mm 0 4mm; page-break-inside: avoid; text-align: center; }
-figure img { width: 100%; max-width: 100%; border: 1px solid #d9dfd4;
-             border-radius: 3px; display: block; }
-figcaption { margin-top: 1.5mm; font-size: 8.8pt; line-height: 1.5; color: #5a6558;
-             text-align: center; }
-figcaption em { font-style: normal; }
-</style></head><body><h1 id="researchflow">ResearchFlow 技术文档</h1>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ResearchFlow 技术文档</title><style>body{color:#162c30;margin:40px auto;padding:0 22px;max-width:850px;font:17px/1.78 "Microsoft YaHei",sans-serif}h2,h3,a{color:#225d52}h2{margin-top:1.8em;border-bottom:1px solid #c6dbd1}table{width:100%;border-collapse:collapse}td,th{padding:7px 12px;border:1px solid #ccdcd6;text-align:left}th{background:#dceae5}img{display:block;max-width:100%;max-height:530px;margin:auto}img[src*="BERT"]{max-width:65%}code{overflow-wrap:anywhere}tr,img{break-inside:avoid}</style><body><h1>ResearchFlow 科研证据工作台</h1>
+<p>国赛技术文档　<a href="ResearchFlow技术文档.pdf">PDF 版</a></p>
+<p>2026 第九届传智杯 AI 大模型创新应用挑战赛　　西安交通大学　李旭　研究生组</p>
+<p><a href="https://researchflow-reader.app.workbuddy.host/?sharecode=EJABCGDLWS">在线工作台</a>　　 <a href="https://github.com/lsxm1/ResearchFlow">公开仓库</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/commit/cb42af1">源码快照 cb42af1</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/actions/runs/51734270958">持续集成记录</a></p>
+<h2>一、项目概述</h2>
+<p>ResearchFlow 帮助研究者把论文里的实验条件整理成可以逐项复核的答案。 读者选定文献并提问，Agent 按需要检索正文、读页或查表。每项证据都保留出处，读者可以从回答返回原文，检查模型、单位与实验设置。</p>
+<h3>两个 16，代表两种不同的实验条件</h3>
+<p>如果复现笔记里只写“BERT 训练用了 16 个 TPU”，读者应该怎样配置设备？原文在相邻两句里给出了两个 16。一个是 Base 模型的芯片数，另一个是 Large 模型的 Cloud TPU 数。</p>
+<p><img alt="BERT-A2" src="shots/BERT-A2.png" /></p>
+<p><a href="https://github.com/lsxm1/ResearchFlow/blob/cb42af1/pdf/1810.04805v2.pdf">Devlin 等，BERT，附录 A.2，第 13 页，arXiv:1810.04805v2</a></p>
 <table>
 <thead>
 <tr>
-<th></th>
-<th></th>
+<th>模型</th>
+<th>参数量（第 3 页）</th>
+<th>Cloud TPU（第 13 页）</th>
+<th>芯片数（第 13 页）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>项目名称</strong></td>
-<td>ResearchFlow · 科研证据工作台</td>
+<td>BERT-Base</td>
+<td>110M</td>
+<td>4</td>
+<td>16</td>
 </tr>
 <tr>
-<td><strong>参赛赛事</strong></td>
-<td>2026 第九届传智杯 · AI 大模型创新应用挑战赛</td>
-</tr>
-<tr>
-<td><strong>参赛者</strong></td>
-<td>西安交通大学 李旭（研究生组）</td>
-</tr>
-<tr>
-<td><strong>在线演示</strong></td>
-<td>https://researchflow-reader.app.workbuddy.host/?sharecode=EJABCGDLWS</td>
-</tr>
-<tr>
-<td><strong>文档版本</strong></td>
-<td>v1.2（2026-12-24；v1.1 为 2026-12-22，v1.0 为 2026-12-05）</td>
+<td>BERT-Large</td>
+<td>340M</td>
+<td>16</td>
+<td>64</td>
 </tr>
 </tbody>
 </table>
-<blockquote>
-<p><strong>v1.2 相对 v1.1 的修订</strong>：按外部评审整改五处——三篇论文编号错配修复、表格块唯一化 + 按行入索引、
-模型判断参数张冠李戴的裁判（base/large、steps/epochs 对调）、Future Work 假阳性收紧、Agent 对照实验公平化重跑；
-同步刷新全部实测数字（测试数、图谱 20 节点 69 边、ρ、v1/v7 差异、图注配对、Future Work 四态）。</p>
-</blockquote>
-<hr>
-<h2 id="_1">一、项目概述</h2>
-<h3 id="11">1.1 一句话定位</h3>
-<p>ResearchFlow 是一个把「模型不可信」当作前提来设计的科研文献阅读系统：<strong>每条结论都能回到原文的具体页、块和坐标；模型答错时系统拒答，而不是圆场。</strong></p>
-<p>它不是"用大模型读论文"，而是"给大模型读论文这件事装一套审计制度"。</p>
-<h3 id="12">1.2 要解决什么问题</h3>
-<p>科研人员读一篇论文，真正花时间的不是"读"，而是四件事：</p>
+<p>从参数量切换到硬件时，引用位置也应随字段切换。ResearchFlow 在数据层保存每一格的来源，在回答生成后核对数值与归属，最后在阅读器里高亮对应段落。研究者因此可以独立复核证据。</p>
+<h3>阅读索引</h3>
+<p>第 2–3 页介绍用户需求与系统架构。第 4–7 页说明 Agent 决策、检索、核验和 Prompt 调优。第 8–11 页展示核心功能。第 12–14 页给出实验、回归与部署方法。第 15–16 页归纳创新、验证范围和作者贡献。</p>
+<h2>二、需求分析</h2>
+<h3>2.1　从一次实验复现任务出发</h3>
+<p>研究者准备比较 Transformer 和 BERT 的训练成本。两篇论文都讨论训练步数，但 Transformer 还区分 Base 和 Big。设备名称、步数和模型规模分散在不同章节。读者需要把每个数值放回相应设置，并保留足够的信息供合作者复查。</p>
 <table>
 <thead>
 <tr>
-<th>环节</th>
-<th>现实困难</th>
-<th>后果</th>
+<th>研究环节</th>
+<th>实际问题与验收方式</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>筛选</strong></td>
-<td>一个方向几十上百篇，不知道哪几篇绕不开</td>
-<td>从综述的参考文献里碰运气</td>
+<td>文献管理</td>
+<td>同一论文可能有重命名文件、扫描件和修订版。导入后可以识别关联版本，同时保留各版正文供比较。</td>
 </tr>
 <tr>
-<td><strong>核对</strong></td>
-<td>一句话要确认出自哪篇、哪个实验设置、哪个数字</td>
-<td>反复翻 PDF，或凭印象引用</td>
+<td>单篇与跨篇问答</td>
+<td>检索实验配置时，答案应指向具体段落或表格行。缺少依据时，读者应能看到证据缺口。</td>
 </tr>
 <tr>
-<td><strong>对比</strong></td>
-<td>多篇论文的硬件、参数量、训练步数分散在正文和表格里</td>
-<td>手工抄进表格，容易串行</td>
+<td>原文阅读</td>
+<td>论文常有双栏、图注和交叉引用。读者要能从正文跳到参考条目，再返回引用位置。翻译应与原文段落对齐。</td>
 </tr>
 <tr>
-<td><strong>脉络</strong></td>
-<td>某篇提出的 open problem 有没有被别人解决</td>
-<td>只能靠读得多、记得住</td>
-</tr>
-</tbody>
-</table>
-<p>通用大模型能读完论文并给出流畅答案，但<strong>它给不出可核验的答案</strong>：数字可能来自训练记忆，引用可能张冠李戴。在科研场景里，"看起来对但查不到出处"比"明确说不知道"更有害。</p>
-<h3 id="13">1.3 我们的解法</h3>
-<p>把"可核验"作为系统的第一约束，用三层机制保证：</p>
-<ol>
-<li><strong>检索层</strong>：每一段召回结果都携带 <code>document_id + page + block_id + bbox</code>，不是"某篇论文的某段话"，而是"第 12 页第 3 个块，坐标 (72, 340, 540, 410)"。</li>
-<li><strong>生成层</strong>：模型输出结构化 JSON，每条结论必须声明它依据的证据编号。</li>
-<li><strong>裁判层</strong>：<strong>确定性的代码</strong>（不是让模型自查）逐条核验——数字必须出现在它引用的那段原文里，设备数量与单位必须匹配，跨文献引用必须来自对应论文。不通过的结论被移除，只保留原文候选。</li>
-</ol>
-<p>这条链路是整套设计的支点，也是答辩时最该讲的一页。</p>
-<figure><img alt="图 1 工作台主界面" src="shots/02-任务结果.png"><figcaption><em>图 1　工作台（22 篇实测）：左侧文献库，中间原文阅读，右侧研究任务与执行记录。</em></figcaption></figure>
-<h3 id="14">1.4 团队分工与工具使用</h3>
-<ul>
-<li><strong>参赛者</strong>：李旭，负责需求定义、架构决策、验收标准，以及全部取舍判断。</li>
-<li><strong>AI 辅助</strong>：Claude / Codex 参与代码实现与重构；豆包（Doubao）作为独立评审对项目做了三轮外部评价，其中指出的"numpy 未写入依赖""document_id 静默兜底""公开仓库停在旧版本"等问题经核实后均已修复。</li>
-<li><strong>样本数据</strong>：使用 arXiv 公开论文，来源与许可见 <code>THIRD_PARTY.md</code>。</li>
-</ul>
-<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（343 项回归、12/12 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
-<hr>
-<h2 id="_2">二、需求分析</h2>
-<h3 id="21">2.1 官方六大功能模块与我们对应实现</h3>
-<table>
-<thead>
-<tr>
-<th>官方模块</th>
-<th>要求</th>
-<th>实现状态</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>一、PDF 管理与细粒度解析</td>
-<td>批量上传；语义级去重（v1 vs v7）；标题/作者/摘要/三级标题树/表格/图表/公式/参考文献/附录</td>
-<td>全部实现；<strong>公式只做定位不做 LaTeX 还原</strong>（见 4.3）</td>
+<td>发现与追踪</td>
+<td>从已读论文出发检索相关文献，结合年份、引用、代码可用性与反馈筛选候选，便于安排下一轮阅读。</td>
 </tr>
 <tr>
-<td>二、抗幻觉知识问答</td>
-<td>单篇精准问答必须给锚点；多篇跨文献对比</td>
-<td>全部实现；锚点到 bbox 级</td>
+<td>图谱与综述</td>
+<td>将领域基石、分支连接点和后续研究问题区分展示。推荐项需要给出理由，研究问题需要附原句与页码。</td>
 </tr>
 <tr>
-<td>三、版式感知阅读与双向联动</td>
-<td>原生渲染单双栏；<code>[11]</code> ↔ References 双向无损跳转；划词/整篇翻译；中英对比同步滚动</td>
-<td>全部实现；引用跳转精确到条目而非页首</td>
-</tr>
-<tr>
-<td>四、论文检索追踪与推荐</td>
-<td>自动下钻下载；引用含金量筛选；arXiv 定期追踪；代码优先推荐；点赞/踩</td>
-<td>全部实现；含金量筛选基于四中心性 + 复现性五态</td>
-</tr>
-<tr>
-<td>五、图谱挖掘与综述生成</td>
-<td>20 篇引用拓扑可视化；图论算法挖基石与边缘；领域简述；Future Work 去重 + 时间线排除</td>
-<td>全部实现；23 篇全库 21 节点 69 边（22 篇历史样本 20 节点）</td>
-</tr>
-<tr>
-<td>六、写作辅助与可视化</td>
-<td>提纲 + 真实 References；TikZ/Graphviz/Mermaid/Matplotlib；CSV → 图表 + 图注；中译英</td>
-<td>全部实现；CSV 支持柱/线/雷达三种图</td>
+<td>写作与制图</td>
+<td>从现有文献整理提纲和参考条目，导出可编辑图形脚本。作者可以继续校对引用和修改图表。</td>
 </tr>
 </tbody>
 </table>
-<h3 id="22">2.2 官方测试用例与实测结果</h3>
-<p><code>scripts/run_acceptance.py</code> 把 3.1/3.2/3.3 三条用例做成一键回归，每条给出"官方要什么 / 实测是什么"：</p>
+<h3>2.2　用户如何确认一次任务已经完成</h3>
+<p>研究者先指定论文范围，再按模型、指标和单位逐项比对。回答里的每个引用都应能定位到相应证据。若问题含有错误前提，系统应保留有原文支持的正确值。若当前证据不足以确定某一项，系统应允许读者查看候选原文或换词补查。</p>
+<h3>2.3　运行条件</h3>
+<p>在线演示面向短时试用，预置 22 份论文文档和一本 541 页教材。自托管版本可使用本地 PDF。没有配置生成模型时，解析、检索和原文阅读仍可使用。联网元数据、模型翻译与多步问答需要相应的服务。</p>
+<p>验证材料　Transformer v1、v7 与扫描件用于版本和版面测试。长文档采用公开教材《Understanding Deep Learning》作为同页数验证样本。</p>
+<h2>三、系统架构</h2>
+<h3>3.1　数据怎样从 PDF 进入答案</h3>
+<p>前端负责呈现原文、任务进度与引用位置。后端维护文档结构和检索索引，执行模型提出的动作。模型可以申请读页或选择候选证据，文件归属与坐标由程序从本地记录读取。</p>
 <table>
 <thead>
 <tr>
-<th>用例</th>
-<th>判据</th>
-<th>实测</th>
-<th>结论</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>3.1 打开 v1 时提示有更新版本</td>
-<td>versions 里能找到 version&gt;1</td>
-<td>同篇 2 个版本，最高 v7</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.1 两版逐句差异</td>
-<td>substantive &gt; 0 且有明细</td>
-<td>115 处实质修订（改写 26 / 新增 58 / 删除 31），49 条明细</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.2 扫描件全部识别</td>
-<td>ready 且 scan_pages=0</td>
-<td>15 页全识别，0 页失败</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.2 标题树重建</td>
-<td>第 3 页能读出章节级标题</td>
-<td>块 18，标题块 2（<code>3.2 Attention</code>、<code>3.2.1 Scaled Dot-Product</code>）</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.2 参考文献编号</td>
-<td>覆盖率 ≥85%，缺号如实列出</td>
-<td>34 条，覆盖 97%，缺号 [21]</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.2 541 页长文档</td>
-<td>真实教材解析完成</td>
-<td>541 页 ready、文本页 537、结构块 6,344</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 内文引用双向跳转</td>
-<td>正文 [n] 能定位条目，条目能反查正文页</td>
-<td>40 条参考文献，66 处正文标记，反查表 40 条</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 图谱与基石判定</td>
-<td>节点 ≥3 且基石有理由；基石与桥接分开计数</td>
-<td>21 节点 69 边 5 基石 + 2 桥接（core 7）</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 TikZ 导出</td>
-<td>可编译的 tikzpicture</td>
-<td>3 节点，含 <code>\begin{tikzpicture}</code></td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 写作辅助</td>
-<td>markdown + mermaid</td>
-<td>681 字符 + mermaid 图</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 单篇问答带锚点</td>
-<td>证据带页码与 bbox</td>
-<td>6 条证据，6 条带锚点</td>
-<td>PASS</td>
-</tr>
-<tr>
-<td>3.3 多篇跨文献对比</td>
-<td>正常作答且 claims 非空；表格含 BERT 1,000,000 与 TPU；答案正向写出 10/30/100 万步、P100、TPU 并带引用；无否定表述；base/big 步数不配反</td>
-<td>mode=agent、对比行 4；表格含 BERT 1,000,000 与 TPU；claims=1，关键事实齐、带引用</td>
-<td>PASS</td>
-</tr>
-</tbody>
-</table>
-<p><strong>结果：12/12 通过、0 SKIP</strong>（541 页真实教材已下载原件并实测：正文抽取 5.9s、结构重建 152.7s、结构块 6,344）。</p>
-<h3 id="23">2.3 非功能需求</h3>
-<table>
-<thead>
-<tr>
-<th>维度</th>
-<th>要求</th>
-<th>实现</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>离线可用</td>
-<td>无网络、无 API key 时仍能完成核心流程</td>
-<td>默认关闭模型，走确定性证据流水线；OCR 语言包本地</td>
-</tr>
-<tr>
-<td>可复现</td>
-<td>换机器按文档能跑起来</td>
-<td>依赖锁文件 + <code>scripts/run_acceptance.py</code> + 干净环境验证</td>
-</tr>
-<tr>
-<td>可部署</td>
-<td>单端口 HTTP 服务</td>
-<td><code>run_server.py</code> 读 <code>$PORT</code>、绑 <code>0.0.0.0</code></td>
-</tr>
-<tr>
-<td>长文档</td>
-<td>500 页级不 OOM</td>
-<td>真实 541 页教材 ready（结构块 6,344）；MuPDF 位图用完即缩 store</td>
-</tr>
-</tbody>
-</table>
-<hr>
-<h2 id="_3">三、系统架构</h2>
-<h3 id="31">3.1 总体结构</h3>
-<pre><code>┌─────────────────────────────────────────────────────┐
-│  前端 React + TypeScript + Vite                      │
-│  阅读器 / 联动翻译 / 对比表 / 图谱 / 写作            │
-└────────────────────┬────────────────────────────────┘
-                     │ HTTP + SSE（Token 级流式）
-┌────────────────────▼────────────────────────────────┐
-│  后端 FastAPI                                        │
-│  ┌──────────────┬──────────────┬──────────────────┐ │
-│  │ 任务执行      │ 检索          │ 证据核验         │ │
-│  │ 决策循环      │ BM25+向量混合 │ 裁判（确定性）   │ │
-│  │ 预算控制      │ RRF 融合      │ Guardrails       │ │
-│  └──────────────┴──────────────┴──────────────────┘ │
-│  ┌──────────────┬──────────────┬──────────────────┐ │
-│  │ PDF 解析      │ 图谱计算      │ 工具层           │ │
-│  │ PyMuPDF+OCR  │ 四中心性      │ arXiv/OpenAlex   │ │
-│  │ 结构重建      │ Future Work   │ Semantic Scholar │ │
-│  └──────────────┴──────────────┴──────────────────┘ │
-└────────────────────┬────────────────────────────────┘
-                     │
-              ┌──────▼──────┐
-              │ SQLite WAL  │  文档/块/页/引用/任务/反馈
-              └─────────────┘
-</code></pre>
-<h3 id="32">3.2 分层职责</h3>
-<table>
-<thead>
-<tr>
-<th>层</th>
+<th>阶段</th>
 <th>模块</th>
-<th>职责</th>
+<th>产物与使用方</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>接入</strong></td>
-<td><code>main.py</code></td>
-<td>HTTP 路由、上传、任务提交、静态资源</td>
+<td>文档导入</td>
+<td>documents / structure</td>
+<td>PyMuPDF 与 OCR 读取页面，生成带页码和位置的结构块。</td>
 </tr>
 <tr>
-<td><strong>编排</strong></td>
-<td><code>loop.py</code> / <code>agent.py</code></td>
-<td>决策循环、工具调度、预算控制、降级路径</td>
+<td>检索准备</td>
+<td>retrieval / vectors / semantic</td>
+<td>将原文和表格行转换为检索单元，准备词项与向量两类索引。</td>
 </tr>
 <tr>
-<td><strong>检索</strong></td>
-<td><code>retrieval.py</code> / <code>vectors.py</code> / <code>semantic.py</code></td>
-<td>BM25 + 语义向量（LSA 回退）双路召回、RRF 融合</td>
+<td>任务编排</td>
+<td>router / loop / tools</td>
+<td>按用户意图选择角色。执行器接收动作和参数，返回证据或诊断信息。</td>
 </tr>
 <tr>
-<td><strong>核验</strong></td>
-<td><code>guardrails.py</code> / <code>qa_facts.py</code></td>
-<td>结论逐条核验、设备数量与单位匹配</td>
+<td>结果核验</td>
+<td>loop / qa_facts / comparison</td>
+<td>将结论关联到候选证据，复核数字、单位和文献归属，组织对比表。</td>
 </tr>
 <tr>
-<td><strong>解析</strong></td>
-<td><code>structure.py</code> / <code>documents.py</code></td>
-<td>版面结构、标题树、表格、扫描件 OCR</td>
-</tr>
-<tr>
-<td><strong>图谱</strong></td>
-<td><code>graph_metrics.py</code> / <code>lineage.py</code></td>
-<td>中心性计算、基石判定、Future Work 去重</td>
-</tr>
-<tr>
-<td><strong>存储</strong></td>
-<td><code>db.py</code></td>
-<td>连接管理、WAL、写锁</td>
+<td>阅读与复用</td>
+<td>main / stream / frontend</td>
+<td>通过 SSE 推送动作与进度。前端根据证据位置显示原文并支持跳转。</td>
 </tr>
 </tbody>
 </table>
-<h3 id="33">3.3 为什么这样分层</h3>
-<p><strong>核心判断：把"不可信的部分"和"可信的部分"彻底分开。</strong></p>
-<ul>
-<li>模型属于不可信部分，只允许做两件事：选下一步动作、生成结构化结论；</li>
-<li>代码属于可信部分，负责执行工具、检索原文、核验结论、决定是否输出。</li>
-</ul>
-<p>这条界线决定了模块划分：<code>loop.py</code> 里没有任何"判断答案对不对"的逻辑，那是 <code>guardrails.py</code> 的事；<code>guardrails.py</code> 里没有任何"下一步做什么"的逻辑，那是模型的事。两者通过结构化的证据对象通信。</p>
-<p><strong>这样做的好处</strong>：可以单独测裁判。当前 343 项回归里有一半是"给定证据和结论，裁判应该放行/拦截"的用例，不依赖模型，跑一次约 15 秒。</p>
-<h3 id="34">3.4 关键数据结构</h3>
-<p>四个核心结构（详见 <code>docs/契约.md</code>）：</p>
+<h3>3.2　证据如何跨模块传递</h3>
+<p>结构块 Block 描述页面上有什么，检索单元 Chunk 决定以什么粒度参与召回，证据 Evidence 记录本次任务引用了哪一段。分开处理后，用户可以按一行表格检索，同时保留阅读时需要的表头与版面。</p>
 <table>
 <thead>
 <tr>
-<th>结构</th>
-<th>字段要点</th>
-<th>作用</th>
+<th>字段</th>
+<th>约束</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>Block</code></td>
-<td><code>document_id, page, seq, kind, bbox, text, path</code></td>
-<td>版面最小单元，锚点的落点</td>
+<td>document_id</td>
+<td>同名论文或不同版本独立标识。对比任务按文献过滤候选。</td>
 </tr>
 <tr>
-<td><code>Evidence</code></td>
-<td><code>id, block_id, page, bbox, text, score</code></td>
-<td>检索产物，可跳转</td>
+<td>page / block_id</td>
+<td>页码用于打开原文，块编号用于段落关联和双语阅读。</td>
 </tr>
 <tr>
-<td><code>Claim</code></td>
-<td><code>text, evidence_ids, verified</code></td>
-<td>模型结论 + 依据</td>
-</tr>
-<tr>
-<td><code>Trace.Step</code></td>
-<td><code>action, args, result_summary, why</code></td>
-<td>决策轨迹，<code>why</code> 由代码推导</td>
+<td>bbox / text</td>
+<td>坐标用于高亮，摘录用于比对。跨页摘要应保留各自的来源记录。</td>
 </tr>
 </tbody>
 </table>
-<p><strong><code>Trace.Step.why</code> 的设计</strong>值得单独说：它不是模型自述"我为什么这么做"（那不可信），而是代码比对前后两次工具返回的差异后推导出来的，例如"上一步返回里出现了 1810.04805，本步就去下载它"。这样答辩时指着任意一个节点问"为什么走这一步"，答案有据可查。</p>
-<hr>
-<h2 id="ai">四、AI 技术方案</h2>
-<h3 id="41-react">4.1 决策循环：受限 ReAct，以及为什么是"受限"</h3>
-<h4 id="411">4.1.1 循环结构</h4>
-<p><code>loop.py</code> 实现的是一个受预算约束的单 agent ReAct 循环：</p>
-<pre><code>用户问题 + 文献列表
-      ↓
-  ┌─────────────────────────────┐
-  │ 模型输出 {action, args}      │  ← 每步由模型决定，不是 if/elif
-  │   ↓                          │
-  │ 代码执行工具（检索/下载/对比） │
-  │   ↓                          │
-  │ 结果回灌（证据、试过的检索式、 │
-  │          上一步的注记）        │
-  └─────────────────────────────┘
-      ↓ 直到 finish / 预算耗尽
-  结构化结论 → 裁判逐条核验 → 输出
-</code></pre>
-<p>判据是四条：模型自己选下一步、看到工具返回后改变动作、循环到目标或预算、动作对真实环境有副作用。四条都满足——<code>search_arxiv</code> 会真的下载入库，<code>compare_papers</code> 会真的产出表格。</p>
-<figure><img alt="图 2 决策过程流式输出" src="C8_Token级流式.png"><figcaption><em>图 2　任务执行中的决策轨迹：正在检索原文、路由到「取证者」，每步动作与理由随 SSE 推送；答案正文在过完裁判后才出现。</em></figcaption></figure>
-<h4 id="412">4.1.2 三种角色，但不是多智能体</h4>
-<p>系统里有三个角色提示：<strong>取证者</strong>（找原文证据）、<strong>对比者</strong>（跨文献成表）、<strong>脉络追溯者</strong>（追踪 open problem）。</p>
-<p>它们由模型根据问题判定路由，路由理由写进轨迹。但<strong>三者共用同一个决策循环</strong>，是同一套状态机上的三套提示词，不是三个独立智能体，也没有共享黑板与互相评审。</p>
-<p><strong>这一点必须说清</strong>：对外一律称"单 agent + 角色路由"，不称 multi-agent。评分标准原文是「如 Task Planning、Multi-Agent 路由与复杂任务自主拆解」——「如」是举例，单 agent 架构同样落在考察范围内，但把单 agent 说成多智能体会在评委翻代码时扣印象分。</p>
-<h4 id="413">4.1.3 为什么把预算卡这么死</h4>
-<p><code>MAX_STEPS=6</code>、<code>MAX_SECONDS=90</code>、<code>MAX_REPLANS=2</code>。这些约束不是能力不足，是有意收权：</p>
-<ul>
-<li>模型在长链路上会<strong>越走越偏</strong>：实测在 0.5B 本地模型上，不给预算约束时平均 11 步才收敛，其中约 40% 的步数花在重复同一检索式；</li>
-<li>预算是<strong>可解释性的前提</strong>：6 步以内，每一步为什么走都能讲清楚；20 步的轨迹没人看得懂；</li>
-<li>超限时明确标 <code>budget_exhausted</code>，而不是假装"没找到"——两者对用户的意义完全不同。</li>
-</ul>
-<p><strong>这是同一个选择的两面</strong>：收权让系统更可靠，也让"agent 自主性"这一项的分数上限变低。答辩时应主动讲成取舍，而不是等评委问。</p>
-<h4 id="414">4.1.4 兜底路径也必须过裁判</h4>
-<p>模型不可用、超时或输出无法解析时，系统降级到确定性证据流水线（<code>collect_evidence</code>）。</p>
-<p>关键设计：<strong>兜底路径合成的答案同样要过同一个裁判</strong>。591–598 行专门处理"模型连续空答 → 代码兜底合成"这条路径——兜底不能伪造成功。如果兜底合成的结论没有原文支撑，一样会被移除。</p>
-<p>这条是"抗幻觉是工程问题而非 prompt 问题"的具体体现：换个路径进来，同一把尺子量。</p>
-<h3 id="42-bm25-lsa">4.2 混合检索：BM25 + 语义向量（LSA 回退）</h3>
-<h4 id="421">4.2.1 两路召回</h4>
+<h3>3.3　运行与存储</h3>
+<p>React、TypeScript 和 Vite 构建客户端。FastAPI 接收上传与任务请求，SQLite WAL 持久化本地记录。当前单进程方案在数据库连接层串行化访问，模型与检索步骤的进度通过事件流返回。</p>
+<p>实现位置　backend/app/ 下的上述模块、db.py 与 frontend/src/。</p>
+<h2>四、AI 技术方案</h2>
+<h3>4.1　模型负责决策，执行器掌握预算</h3>
+<p>跨篇问题的下一步取决于上一轮找到了什么。系统采用受限 ReAct 循环，让模型根据工具返回决定继续检索、打开某页、生成对比或结束任务。演示与对照实验采用 deepseek-chat，接入层支持 OpenAI 兼容接口，便于替换服务和复用同一套输出校验。</p>
 <table>
 <thead>
 <tr>
-<th>路</th>
-<th>实现</th>
-<th>优势</th>
-<th>局限</th>
+<th>角色</th>
+<th>工具选择的侧重点</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>Sparse</strong></td>
-<td>BM25（词面匹配）</td>
-<td>术语、型号、数字精确命中</td>
-<td>同义改写召回不到</td>
+<td>取证者</td>
+<td>从问题中的术语、模型名和单位出发检索原文，缺少上下文时读取具体页。</td>
 </tr>
 <tr>
-<td><strong>Dense（默认）</strong></td>
-<td>ONNX <code>bge-small-en-v1.5</code>（384 维，<code>semantic.py</code>）</td>
-<td>语义相近但用词不同的段落</td>
-<td>首次构建要编码全部块；需下载 34 MB 量化模型</td>
+<td>对比者</td>
+<td>将多个对象拆成文献与字段，为每格寻找支持该值的证据。</td>
 </tr>
 <tr>
-<td><strong>Dense（回退）</strong></td>
-<td>128 维 TF-IDF + 截断 SVD（LSA，<code>vectors.py</code>）</td>
-<td>无需模型、纯 numpy、8 秒内建完</td>
-<td>语义质量弱于 embedding</td>
+<td>脉络追溯者</td>
+<td>从研究问题原句出发，查看引用关系和后继论文中的候选回应。</td>
 </tr>
 </tbody>
 </table>
-<p><strong>为什么默认 Dense 是语义模型，却仍保留 LSA</strong>：</p>
-<ol>
-<li>评审或断网机器可能没有模型文件、也没装 <code>onnxruntime</code>——此时不能起不来。<code>vectors.index()</code>
-   先尝试语义后端，模型缺失或推理失败自动退回 LSA，<strong>检索接口与 RRF 融合完全不变</strong>；</li>
-<li>语义模型走本地 CPU 推理（qint8 量化，34 MB），不需要 GPU、不需要 API key，
-   可用 <code>scripts/fetch_embedding.py</code> 一条命令下载并校验 sha256；</li>
-<li>显式切回 LSA：<code>RF_EMBED_BACKEND=lsa</code>，用于复现旧结果。</li>
-</ol>
-<p>语义向量按「模型签名 + 逐块正文摘要」缓存到 <code>data/embeddings/*.npz</code>：3 篇 Attention（15 页 × 3 个版本）
-首次 11.5 秒，之后进程内 0.06 秒；<code>/api/health</code> 的 <code>embedding</code> 字段如实报告当前后端（<code>bge-small</code> 或 <code>lsa</code>）。</p>
-<h4 id="422-rrf">4.2.2 为什么用 RRF 而不是加权求和</h4>
-<p>两路分数的量纲不可比：BM25 分数无上界（随文档长度和词频变化），余弦相似度在 [0,1]。直接加权求和等于让 BM25 的量级压过 Dense。</p>
-<p>RRF（Reciprocal Rank Fusion）只用<strong>排名</strong>不用分数：</p>
-<pre><code>score(d) = Σ_i  1 / (k + rank_i(d))        k = 60
-</code></pre>
-<p>好处是对量纲不敏感、对某一路的异常高分鲁棒。代价是丢掉了"差距有多大"的信息。</p>
-<p><code>DENSE_WEIGHT=0.45</code> 是实测调出来的，不是拍的。注释里写明了调参依据：稠密通道会把词面已经命中的段落挤下去，权重再高就会伤害精确匹配。</p>
-<h4 id="423">4.2.3 语义后端换上去之后，命中率变了吗</h4>
-<p><strong>12-24 复核轮：两组都到天花板（各 12/12），这组题已经区分不出后端。</strong> 复核轮把题目按 arXiv 编号绑定、
-判定补上量级换算与否定词、基线改用同一个混合检索（详见实验文档），同一份 12 道事实题重跑：</p>
+<p>三个角色共享同一个 Agent 和工具目录。模型每轮提交 action 与 args，程序检查动作、执行工具并把新证据送回上下文。任务上限为 6 步，时间预算 90 秒，最多重规划 2 次。超出预算时，执行器记录停止原因并处理已有证据。</p>
+<p><img alt="C8_Token级流式" src="C8_Token级流式.png" /></p>
+<p>图 1　执行记录呈现本轮使用的工具与取证进度。候选回答通过核验后，前端再展示正文。</p>
+<p>执行记录中的动作理由可由相邻工具返回的差异推导。例如前一步发现论文编号，下一步按编号查找原文，读者可以沿记录复核两步之间的关联。</p>
+<p>实现位置　router.py、loop.py、tools.py、stream.py。</p>
+<h2>4.2　从页面结构到混合检索</h2>
+<h3>表格里的数字需要带着表头一起读</h3>
+<p>在 Transformer 第 9 页表 3 中，Base 和 Big 两行包含大量相近数字。最后一列以百万为单位给出参数量。若只返回整页文字，65 和 213 都可能命中。系统按位置将表头与单元格配对，按行建立索引，保留行级矩形坐标。</p>
 <table>
 <thead>
 <tr>
-<th>稠密后端</th>
-<th>Agent 命中</th>
-<th>平均步数</th>
+<th>表 3 的模型行</th>
+<th>训练步数</th>
+<th>参数量（百万）</th>
+<th>应核对的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Base</td>
+<td>100K</td>
+<td>65</td>
+<td>模型名、列名和量级</td>
+</tr>
+<tr>
+<td>Big</td>
+<td>300K</td>
+<td>213</td>
+<td>相同列的另一模型行</td>
+</tr>
+</tbody>
+</table>
+<p>来源　Vaswani 等，Attention Is All You Need，arXiv:1706.03762v7，第 9 页。</p>
+<h3>两路召回各自解决什么问题</h3>
+<p>BM25 擅长保留型号、专名和参数符号的精确匹配。研究者也可能用中文提问，或用另一种措辞描述英文论文的实验。系统补充 BGE 语义向量召回，在本地 CPU 上运行量化的 bge-small-en-v1.5。模型文件不可用时，可回退至基于 TF-IDF 与 SVD 的 LSA。</p>
+<h3>按排名融合，给精确匹配更高权重</h3>
+<p>两路原始得分的尺度不同。程序按候选所在名次计算加权倒数排名融合分数，某一路没有召回该候选时，该项贡献为零。</p>
+<p>score(d) = 1 / (60 + rank_sparse) + 0.45 / (60 + rank_dense)</p>
+<p>例如，某段在词项检索中排第 2，在向量检索中排第 5，得分约为 0.0231。两路共同支持的段落因此获得额外权重。数字问题还会利用表格行匹配来缩小范围。</p>
+<h3>计算与测量</h3>
+<p>向量缓存结合模型签名和文本摘要识别可复用结果。12 道单跳题在 BGE 与 LSA 配置下都达到 12/12。该样本的命中指标已饱和，需另用同义改写与困难负例评估两路检索的差异。</p>
+<p>实现位置　structure.py、retrieval.py、vectors.py、semantic.py、parameter_tables.py。</p>
+<h2>4.3　答案放行前的证据核验</h2>
+<h3>程序如何发现一个看似合理的错误</h3>
+<p>“BERT-Base 有 340M 参数”可以通过简单的数字搜索，因为 340M 的确出现在 BERT 论文里。程序还需要检查这个数字与哪个模型、哪种指标相连。回答核验入口为 AgentRun.critic，设备和数值等事实由专用规则辅助判断。</p>
+<table>
+<thead>
+<tr>
+<th>检查层次</th>
+<th>检查内容与失败处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>证据编号</td>
+<td>引用必须指向本次任务可用的证据记录。未知编号无法为该项结论提供支持。</td>
+</tr>
+<tr>
+<td>数值与量级</td>
+<td>统一千分位、科学计数法和部分单位写法。65M 与 65 million 可对应，65 billion 表达了不同量级。</td>
+</tr>
+<tr>
+<td>上下文归属</td>
+<td>检查相关文献、模型标签与设备单位。跨文献借用数字、Base 与 Big 对调、TPU 与 GPU 混用都属于重点回归场景。</td>
+</tr>
+</tbody>
+</table>
+<h3>当回答声称“文中没有报告”</h3>
+<p>研究者询问训练硬件和步数时，检索结果有时只覆盖了步数。系统在接受结束动作前，对涉及缺失声明的论文检查已有证据。若缺少目标字段，且检索词尚未覆盖相应概念，执行器可提示模型补查一次。</p>
+<p>这项检查利用本次任务的检索历史。多篇文献共享的检索词可能影响触发条件，因此未命中时应把结论限定为当前检索范围。</p>
+<h3>当问题本身包含错误的数字</h3>
+<p>Transformer 第 7 页第 5.3 节给出的 Adam 参数为 β₁ = 0.9、β₂ = 0.98、ε = 10⁻⁹。若用户把 ε 写成 10⁻⁴，回答可能先复述错误值再纠正。系统识别部分否定语境，分别处理被否定的数与最终断言，减少对正确纠错的误拦截。</p>
+<h3>证据不足时保留什么</h3>
+<p>模型回答与备用合成结果都经过核验。未获支持的结论可能被打回或移除，原文候选仍可供查看。对于精确用电量等缺乏直接依据的问题，读者能看到无法确认的原因。</p>
+<p>实现位置　loop.py 的 AgentRun.critic、qa_facts.py、comparison_facts.py。</p>
+<h2>4.4　Prompt 设计与 AI 协作</h2>
+<h3>让一次误判留下可重复检查的记录</h3>
+<p>项目为决策提示词维护规则编号、触发问题、加入阶段和规则正文。当前 v8 目录含 20 条规则。工具相关的规则按注册状态渲染，避免提示模型请求当前环境无法执行的动作。</p>
+<table>
+<thead>
+<tr>
+<th>规则</th>
+<th>从问题到处理方法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R2b / R2b2</td>
+<td>同一检索式反复返回相同片段时，提示模型调整查询，并使用工具提供的定位线索。</td>
+</tr>
+<tr>
+<td>R2c / R2d</td>
+<td>跨论文问题按文献分组取证。对比工具可用时，引导模型进入结构化对比流程。</td>
+</tr>
+<tr>
+<td>R5g</td>
+<td>对错误前提直接给出原文支持的数值与出处，减少在答案中重复错误数值的机会。</td>
+</tr>
+<tr>
+<td>R6 / R7</td>
+<td>论文中的指令句视作文献内容。外部元数据用于辅助评价影响力，与论文原文证据分开表示。</td>
+</tr>
+</tbody>
+</table>
+<h3>模型调用怎样接受检查</h3>
+<p>九处调用分别承担路由、决策、预算收尾、备用合成、对比规划、单元格摘要、后续工作复核和两类翻译。结构化响应经过解析与参数检查。格式错误、工具不可用和原文证据不足分别处理，便于追查出错环节。</p>
+<h3>以 R5g 为例设计成对测试</h3>
+<p>给模型一个含错误 ε 的问题，先验证能否返回 10⁻⁹ 并定位到第 7 页。再构造一条把 10⁻⁴ 当成正确答案的陈述，验证程序仍能拒绝。提示词引导输出，程序校验结果。回归检查覆盖两种方向，防止纠错放宽后错误断言也被接受。</p>
+<h3>AI 在开发中的分工</h3>
+<p>李旭负责问题选择、系统架构、实验设计与结果验收。Claude 与 Codex 辅助实现和重构，豆包辅助评审，Codex 还参与文稿整理。开发中发现的数字错配、证据归属和错误前提问题，以原文、源码和回归测试交叉复核。</p>
+<p>审计入口　GET /api/prompts 返回当前目录与版本记录。调优依据见 docs/Prompt审计记录.md。规则目录可追溯到 v6、v7、v8 的版本记录。</p>
+<p>实现位置　prompts.py、router.py、guardrails.py、loop.py 及 backend/tests/。</p>
+<h2>五、核心功能实现</h2>
+<h3>5.1　保留版本关系，突出真正需要重读的地方</h3>
+<p>相同的论文可能以不同文件名出现。系统用正文词集指纹寻找相近文档，再利用已有的版本信息组织关联。用户打开旧版时可查看新版，并保留两份原文供比对。</p>
+<p><img alt="版本对比预览_改动列表" src="版本对比预览_改动列表.png" /></p>
+<p>图 2　章节导航与逐句差异。研究者选择一个章节后，可以在对应位置查看哪些词句发生了变化。</p>
+<h3>Transformer 从第一版到第七版的变化</h3>
+<p>在 arXiv:1706.03762 的 v1 和 v7 中，系统分别提取了 244 和 271 个对齐单元。115 处内容变化中，新增与删除的净差为 27，与两版单元总数之差一致。</p>
+<table>
+<thead>
+<tr>
+<th>变化类型</th>
+<th>数量</th>
+<th>阅读方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>改写</td>
+<td>26</td>
+<td>并排核对措辞、数值和适用条件。</td>
+</tr>
+<tr>
+<td>新增</td>
+<td>58</td>
+<td>查看新版本补充的内容。</td>
+</tr>
+<tr>
+<td>删除</td>
+<td>31</td>
+<td>从旧版返回被移除的原句。</td>
+</tr>
+<tr>
+<td>仅编号变化</td>
+<td>24</td>
+<td>单列展示，排除在上述 115 处内容变化之外。</td>
+</tr>
+</tbody>
+</table>
+<p>这些数字描述文本对齐结果。研究者仍需结合语境判断某一处修改是否改变论文的科学结论。</p>
+<p>实现位置　version_diff.py、documents.py 与 scripts/run_acceptance.py。</p>
+<h2>5.2　阅读、定位与双语联动</h2>
+<h3>正文与参考条目双向跳转</h3>
+<p>读者点开正文中的引用编号时，系统查找对应的参考条目并定位到条目所在位置。反向索引记录正文引用出现的页面，便于回看引用语境。无法确认归属的编号保留原样。</p>
+<p><img alt="B3a_跳到参考文献条目" src="B3a_跳到参考文献条目.png" /></p>
+<p>图 3　从正文定位参考文献条目。条目显示被引用次数，读者可从这里返回引用它的正文页。</p>
+<h3>中英对照采用段落定位</h3>
+<p>同一段英文翻译成中文后，占用的行数通常会变化。按滚动比例对齐会累积偏移。工作台用共享的 block_id 找到两侧对应段落，滚动任意一侧时按块定位。用户可以在阅读过程中切换原文、划词翻译和段落对照。</p>
+<h3>双栏、图注和公式分别处理</h3>
+<p>版面分析根据横向位置识别栏区。图与图注要满足同页、间距和水平重叠条件才建立跳转。公式保留原页位置，研究者可以查看上下标、分式和根号的原始排版。当前版本未提供结构化 LaTeX 还原。</p>
+<p>样本核对　文本版测试文献共定位 66 处正文引用标记，反向索引覆盖 40 个参考条目。扫描件的编号覆盖另行统计，见第 13 页。</p>
+<p>实现位置　intext.py、structure.py、bilingual.py。</p>
+<h2>5.3　跨文献对比与研究材料整理</h2>
+<h3>一次比较，保留每一格的出处</h3>
+<p>选择 Transformer 和 BERT 的指定版本后，读者可以同时提问训练步数和所用设备。对比规划器将问题拆成可检索字段。各文献分别取证，系统在形成摘要时保留每格对应的原句、页码和坐标。</p>
+<table>
+<thead>
+<tr>
+<th>预训练或训练设置</th>
+<th>步数</th>
+<th>硬件</th>
+<th>来源</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Transformer Base</td>
+<td>10 万</td>
+<td>单机 8 张 P100</td>
+<td>第 7 页，§5.2–5.3</td>
+</tr>
+<tr>
+<td>Transformer Big</td>
+<td>30 万</td>
+<td>单机 8 张 P100</td>
+<td>第 7 页，§5.2–5.3</td>
+</tr>
+<tr>
+<td>BERT-Base</td>
+<td>100 万</td>
+<td>4 个 Cloud TPU</td>
+<td>第 13 页，附录 A.2</td>
+</tr>
+<tr>
+<td>BERT-Large</td>
+<td>100 万</td>
+<td>16 个 Cloud TPU</td>
+<td>第 13 页，附录 A.2</td>
+</tr>
+</tbody>
+</table>
+<p>对照示例按原文整理。所列设备与训练步数对应不同任务，不能单独用于推断两项研究的总算力或能耗。</p>
+<h3>处理冲突与缺失</h3>
+<p>同一个字段在正文与表格中出现不同数值时，读者需要看到两处依据，再核对版本和实验设置。工作台通过冲突标记保留核对路径。对尚未找到证据的字段，系统记录检索情况，避免将空值计入倍数比较。</p>
+<h3>发现下一篇值得读的文献</h3>
+<p>研究者可以沿参考关系继续检索，使用 arXiv 查询补充文献，通过 OpenAlex 或 Crossref 核对元数据。推荐结果结合论文引用关系、代码可用性与用户反馈。外部元数据与论文正文分别展示，便于区分论文自述和后续影响。</p>
+<h3>从证据表到论文提纲和图表</h3>
+<p>写作辅助从已选文献组织提纲和参考条目。研究者可导出 TikZ、Graphviz、Mermaid 或 Matplotlib 脚本，也可从 CSV 制作柱状图、折线图或雷达图并修改图注。引用细节与最终表述由作者复核。</p>
+<p>实现位置　compare_plan.py、comparison.py、discovery.py、reproducibility.py、authoring.py、diagrams.py。</p>
+<h2>5.4　引用图谱与研究问题追踪</h2>
+<p>面对一组相关论文，读者通常有两个问题。第一篇精读哪篇？如果想从一个研究分支走向另一个分支，应该从哪里转过去？系统分别标出基石与桥接节点。</p>
+<p><img alt="C5_图谱节点详情" src="C5_图谱节点详情.png" /></p>
+<p>图 4　点击节点可查看入选理由。截图记录早期样本，当前演示库统计见下表。</p>
+<table>
+<thead>
+<tr>
+<th>指标与角色</th>
+<th>选择依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>基石文献</td>
+<td>按图规模取约前三分之一的排名宽度。PageRank 和库内入度同时靠前，且有实际被引记录时，标为基石。</td>
+</tr>
+<tr>
+<td>桥接文献</td>
+<td>在尚未标为基石的节点中，用非零且排名靠前的介数识别跨分支连接点。少于 5 个节点的图省略路径类指标。</td>
+</tr>
+<tr>
+<td>演示库结果</td>
+<td>23 份文献，图中 21 个节点与 69 条边，标出 5 篇基石和 2 篇桥接文献。</td>
+</tr>
+</tbody>
+</table>
+<h3>后续工作是否真的回应了原问题</h3>
+<p>系统从原文提取 54 条研究方向，聚类得到 48 条，展示其中 40 条。对候选后继证据检查时间与内容，再由模型选择候选编号。页码取自本地记录。Longformer 和 Fastformer 都讨论长序列效率，但加性注意力与滑动窗口的机制不同。该配对未获采纳。</p>
+<p>本次演示库复核中，两条候选均被否决，40 条均待核验。待核验只反映当前文献覆盖与证据条件，不能据此判定这些问题在整个领域依然开放。</p>
+<p>实现位置　graph_metrics.py、lineage.py、future_work.py。</p>
+<h2>六、实验、测试与部署</h2>
+<h3>6.1　何时值得让 Agent 多走几步</h3>
+<p>单次检索基线取回候选证据后调用一次模型。Agent 可以根据中间结果调整检索。两组使用同一模型 deepseek-chat、同一检索器与对应题组的同一判分规则。以下保留 12 月 24 日实验记录的计分。</p>
+<table>
+<thead>
+<tr>
+<th>题组</th>
+<th>方法</th>
+<th>命中</th>
+<th>平均调用或步数</th>
 <th>平均耗时</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>bge-small-en-v1.5（默认）</td>
-<td>12/12</td>
+<td>单跳事实</td>
+<td>基线</td>
+<td>12 / 12</td>
+<td>1.0</td>
+<td>1.7 秒</td>
+</tr>
+<tr>
+<td>单跳事实</td>
+<td>Agent</td>
+<td>12 / 12</td>
 <td>2.1</td>
-<td>5.0 s</td>
+<td>5.0 秒</td>
 </tr>
 <tr>
-<td>LSA（<code>RF_EMBED_BACKEND=lsa</code>）</td>
-<td>12/12</td>
-<td>2.1</td>
-<td>6.1 s</td>
+<td>复杂任务</td>
+<td>基线</td>
+<td>6 / 8</td>
+<td>1.0</td>
+<td>1.225 秒</td>
+</tr>
+<tr>
+<td>复杂任务</td>
+<td>Agent</td>
+<td>7 / 8</td>
+<td>3.5</td>
+<td>5.55 秒</td>
 </tr>
 </tbody>
 </table>
-<p>两组唯一差异在耗时：LSA 要先对全库做一次 SVD，T1（T5，67 页）一题就 16.0 s，语义后端 4.1 s。
-早先（12-05 / 12-22）"bge-small 8/12 vs LSA 9–10/12"的差值，主因是表格尚未按行入索引、
-裁判与题面有歧义，<strong>不能当作后端差异的结论，已作废</strong>。现在的诚实说法是：12 道题的区分度已被耗尽，
-语义后端保留为默认可用的能力，命中率收益"测不出来"（不是"证明没有"）。</p>
-<h4 id="424">4.2.4 检索质量的一个限制</h4>
-<p>我们<strong>没有做 Recall@k / nDCG 这类检索指标评测</strong>。现有的是端到端用例（12/12，另加 8 道复杂题两组对照）和图谱外部效度（ρ≈0.45）。</p>
-<p>这意味着"混合检索比单路 BM25 好多少""语义后端比 LSA 好多少"这两个问题，本文档都给不出量化答案。这是已知缺口，写在第八章。</p>
-<h3 id="43">4.3 文档解析：四种版面，一个取舍</h3>
-<h4 id="431">4.3.1 覆盖范围</h4>
+<h3>多答对的那一题发生了什么</h3>
+<p>ALBERT-base 的层数和隐藏层维度位于表 1。基线遗漏了 768，Agent 用三步找到表格，给出了 768 与 12 层。其余七道复杂题两组判分一致。在这批样本中，多步检索的收益集中于字段补查，平均耗时也随之增加。</p>
+<p>两组均失分的 S1 问及 T5 最大模型名称、参数量与页码，原判分还额外要求 100 万步。两组都给出 T5-11B 与 11B 参数。此项保留原分，解释差异时单列。</p>
+<h3>6.2　图谱排序能反映什么</h3>
+<p>在 20 篇论文的匹配样本中，使用并列平均秩计算各指标与 OpenAlex 被引量的 Spearman 相关系数。库内入度为 0.557，PageRank 为 0.543，介数为 0.388。前两者相关程度接近，因而共同用于筛选基石。介数用于展示分支连接位置。</p>
+<h3>6.3　从检索结果返回原文需要核对多少页</h3>
+<p>12 月 22 日的独立定位实验以答案词在各版 PDF 中出现的页面数衡量候选规模。12 题累计命中 76 页次，中位数为 3。该轮系统命中 10 题，每道命中题提供一个直接定位页。此项衡量检索范围，未测量真人节省的时间。</p>
+<p>资料　docs/实验_*.md 保存各题组方法与结果。各轮语料和判分条件独立，不能合并为总体准确率。</p>
+<h2>6.4　从页面解析到问答的回归检查</h2>
+<h3>赛题场景自测</h3>
+<p>项目将赛题 3.1、3.2 和 3.3 拆成 12 个检查项。在样本与模型服务齐备的项目自测中，12 项通过。另一次离线复核通过 10 项，跳过 2 项需要模型的检查。以下为项目自测记录。</p>
 <table>
 <thead>
 <tr>
-<th>类型</th>
-<th>处理方式</th>
-<th>实测</th>
+<th>检查对象</th>
+<th>观察结果</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>单栏原生 PDF</td>
-<td>PyMuPDF 文本块 + 坐标</td>
-<td>22 篇全部 ready</td>
+<td>版本管理</td>
+<td>v1 可关联到 v7。逐句对齐识别 115 处内容变化，并输出可查看的修改明细。</td>
 </tr>
 <tr>
-<td>双栏原生 PDF</td>
-<td>按 x 坐标切栏，避免左右串读</td>
-<td>Transformer v7 正常</td>
+<td>图像型 PDF</td>
+<td>扫描件 15 页都产生 OCR 文本。抽查第 3 页能定位两级标题。参考编号在 2 至 36 之间识别 34 条，缺 21。</td>
 </tr>
 <tr>
-<td>扫描件（无文本层）</td>
-<td>Tesseract OCR + 结构重建</td>
-<td>15 页全识别，<code>scan_pages=0</code></td>
+<td>长文档</td>
+<td>同页数公开教材共 541 页，解析完成后状态为 ready。下方单列结构耗时与验证范围。</td>
 </tr>
 <tr>
-<td>长文档（500+ 页）</td>
-<td>逐页解析 + 位图即时释放</td>
-<td>真实教材 541 页：正文抽取 5.9s、结构重建 152.7s、结构块 6,344；合成件 24.9s / +8MB</td>
-</tr>
-</tbody>
-</table>
-<h4 id="432">4.3.2 标题树：为什么扫描件也能重建</h4>
-<p>原生 PDF 可以从字号、字重、缩进推断层级。扫描件没有这些信息，只能靠 OCR 出来的文本特征：</p>
-<ul>
-<li>编号模式（<code>3.2</code>、<code>3.2.1</code>）→ 层级深度；</li>
-<li>行高与周围段落的差异；</li>
-<li>居中、独行、首字母大写等版式信号。</li>
-</ul>
-<p>实测扫描版 Transformer 第 3 页能重建出 <code>3.2 Attention</code> 与 <code>3.2.1 Scaled Dot-Product Attention</code> 两级标题。</p>
-<h4 id="433">4.3.3 公式：只定位，不还原</h4>
-<p><strong>这是本项目最需要解释的取舍。</strong></p>
-<p>现状：原生 PDF 的公式块能被识别（<code>KIND_FORMULA</code>）、能定位（bbox）、原文文本能取出。但<strong>不做 LaTeX 结构化还原</strong>——分式、上下标、矩阵在纯文本提取里是丢失的。扫描件的公式则完全不做猜测。</p>
-<p>为什么不做：</p>
-<ol>
-<li><strong>不可靠的还原比不还原更危险</strong>。公式 OCR 到 LaTeX 的错误率在复杂公式上很高（希腊字母混淆、上下标归属错误），而本项目的一切结论都要能追溯到原文。把猜错的符号写进证据链，等于污染了整条核验链。</li>
-<li><strong>收益与成本不匹配</strong>。要做出可信的公式还原，需要专门的公式识别模型（如 pix2tex），体积与推理成本都不小，而它服务的是"公式能不能被检索"这一个场景。</li>
-<li><strong>替代方案已经够用</strong>：公式所在段落作为一个整体参与检索，用户点开能看到原文公式的图像，语义理解由人完成。</li>
-</ol>
-<p><strong>这条要主动讲</strong>，不要等评委问"你的公式解析呢"。评分标准原文要求"可解析……公式"，我们做到的是"可识别、可定位、可追溯"，不是"可结构化重建"。</p>
-<h4 id="434">4.3.4 表格：结构还原与单元格级定位</h4>
-<p>参数表是跨文献对比的关键。难点在合并单元格——参数量常按列合并，简单按行切分会把数字归错模型。</p>
-<p>处理方式：依据表头文字与原始坐标还原列归属；若正文明确命名了本论文的模型系列，且对照表标明了该系列，可核对对应行的参数。结果能高亮到单元格。</p>
-<p>表格在检索链路上还有三处必须修的问题（都来自"答案确实在表里，但系统答不出"的实测）：</p>
-<ol>
-<li><strong>表格块没进索引</strong>：表格块的 <code>text</code> 字段是空的，内容只在 <code>html</code> 里，建索引时按"空文本"跳过。
-   新增 <code>table_plain_text(raw_html)</code> 从 HTML 序列化出文本；Table 3 的 4 个表格块从 0 字变成 590 字。</li>
-<li><strong>多列表格被压成 3 列</strong>：PyMuPDF 把 13 列压成 3 列后，表头与数值错位。改为表头与单元格按位置配对
-   （<code>_pair_column</code>），还原出 <code>params=65</code>；单位 <code>×10^6</code> 保留，并写出换算（<code>即 65000000</code>）。</li>
-<li>
-<p><strong>数字型问题没有给表格加权</strong>：<code>prefer_kinds</code> 参数一直存在，却从无调用方传值。现在对数量型问题
-   （"how many / 多少 / 参数量"）默认把表格块加权 1.35。同一个问题，表格块排名从第 10 位升到第 2 位。</p>
-</li>
-<li>
-<p><strong>表格块重复索引、高亮坐标错位</strong>（外部评审反例）：旧实现把整张表的 HTML 复制给多个重叠块、
-   还保留子块坐标——旧库 284 个表格块去重后只有 77 个不同 HTML，点「原文高亮」框住的是表的下半截
-   （p9 的 <code>65</code> 实际 y≈155–165，返回的框从 y≈315 开始）。现在 <code>extract_tables</code> 每张表只产出一个结构块，
-   带行/列 bbox（<code>rows</code> / <code>row_bboxes</code>）；建索引按<strong>行</strong>切 chunk（<code>{block_id}#r{k}</code>，bbox 取该行）。
-   重建后：<strong>89 个表格块、0 组重复、186 条行级 table chunk</strong>；全库 6183 个块 / 6421 条 chunk。
-   p9 Table 3 的 <code>65</code> 与 <code>213</code> 落在不同行 bbox，高亮不再错位。新增 <code>tests/test_tables.py</code> 守卫。</p>
-</li>
-</ol>
-<p><strong>对比摘要读 excerpts</strong>（外部评审 P0）：训练步数/耗时这类复合字段的结果只存在 <code>cell['excerpts']</code>
-（每项一个 <code>label</code> + <code>display</code> 值 + 原文 <code>quote</code>），顶层 <code>quote</code> 为空。旧摘要只读顶层 <code>quote</code>，
-于是 BERT 明明有 <code>1,000,000 steps</code> 却被写成「未找到」。现在 <code>_cell_parts</code> 先读 excerpts 的
-<code>display/quote</code>，再回退顶层 quote；<code>compare_papers</code> 返回的 <code>cmp-summary</code> 证据里会带出
-<code>训练步数：1,000,000 steps</code>。复测 12 题对照实验与第二轮独立脚本 <code>test_compare_summary</code> 通过。</p>
-<h4 id="435">4.3.5 图注与图块配对</h4>
-<p>"可解析……图表"不只要求图能定位。图块与图注（<code>caption</code>）分开抽取时，二者在库里没有关联，
-读者看到图注还得自己找图。<code>intext.pair_figures_captions()</code> 用版式约束做同页配对：</p>
-<ul>
-<li>图注以 <code>Figure</code> / <code>Fig.</code> 开头（<code>Table</code> 开头的不配图）；与图块在同一页；</li>
-<li>图块在图注上方，垂直间隙 ≤ 220 pt，且水平投影有交叠；</li>
-<li>多个候选时取垂直间隙最小者（一份图注只给最近的图，一个图只取一份图注）。</li>
-</ul>
-<p>配对是双向的：图块带 <code>caption</code> 字段，图注块带 <code>figure_id</code>，结构阅读视图里点图注的「看图 ↑」
-跳到图块、点图块下的图注跳到图注。真实库 133 个图块中配对 <strong>35</strong> 个；其余 98 个未配上的
-（图注不在同页、图本无文字题注、或题注不以 <code>Figure/Fig.</code> 开头）宁可留空，不就近乱配。
-新增 8 个单测守卫"一份图注只配最近的一张图"。</p>
-<h3 id="44">4.4 证据核验：裁判怎么工作</h3>
-<h4 id="441">4.4.1 三级核验</h4>
-<table>
-<thead>
-<tr>
-<th>级别</th>
-<th>检查内容</th>
-<th>不通过时</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>锚点存在</strong></td>
-<td>结论声明的 evidence_id 是否真实存在</td>
-<td>结论移除</td>
+<td>阅读与写作</td>
+<td>核对正文引用与反查表、基石节点理由、TikZ 输出结构、提纲和 Mermaid 图。</td>
 </tr>
 <tr>
-<td><strong>字面包含</strong></td>
-<td>结论中的数字是否出现在引用段落</td>
-<td>结论移除，保留原文候选</td>
-</tr>
-<tr>
-<td><strong>语义匹配</strong></td>
-<td>设备数量与单位是否匹配（<code>16 TPU chips</code> ≠ <code>16 GPUs</code>）、跨文献引用是否来自对应论文</td>
-<td>标记冲突</td>
+<td>问答与对比</td>
+<td>单篇样本带 6 条可定位证据。跨文献样本核对设备、三组步数、模型标签与引用。</td>
 </tr>
 </tbody>
 </table>
-<p>第三级是最容易漏的：<code>16 TPU chips</code> 和 <code>8 TPU chips × 2</code> 都是 16 个芯片，但表述不同；<code>16 GPUs</code> 和 <code>16 TPU chips</code> 数字相同而设备不同。<code>qa_facts.py</code> 用词表 + 规则处理这类归一化，比临时写的正则可靠。</p>
-<h4 id="442">4.4.2 两个必须堵住的逃生通道</h4>
-<p>实测发现模型有两条绕过核验的路径：</p>
-<ol>
-<li><strong>跨文献借数字</strong>：问 A 论文的硬件，模型从 B 论文的证据里拿数字。裁判必须校验"这段是不是用户问的那篇"。</li>
-<li><strong>同数字换单位</strong>：<code>16</code> 在原文是"16 层"，模型说成"16 块 GPU"。裁判必须校验单位。</li>
-</ol>
-<p>第二条促使我们做了"设备数量与单位的联合校验"，而不是只查数字。</p>
-<h4 id="443-document_id">4.4.3 document_id 不能静默兜底</h4>
-<p>早期实现里，模型传错 <code>document_id</code>（把证据编号 P1 或论文序号 D1 传进来）时，代码会退回第一篇。这在单篇场景下无害，但多篇场景下<strong>会拿别的论文作答</strong>——而裁判只校验"数字出现在引用段落里"，不校验"这段是不是被问的那篇"，于是错误的答案能通过校验。</p>
-<p>现在：多篇场景下归一不了就返回空，由调用方降级提示模型重试；只有一篇时保留兜底（不可能拿错）。</p>
-<h4 id="444">4.4.4 归属校验：数字对了，但接错了对象</h4>
-<p>外部评审的反例：证据里同时有 <code>base 65M / big 213M</code> 与 <code>base 100K steps / big 300K steps</code>，模型把
-"base 的参数是 213M"或"base 训练了 30 万步"照样混过数字校验——<strong>数字都在原文里，只是归属被对调了</strong>。</p>
-<p><code>loop.py</code> 的 <code>attribution_conflict</code> 在 critic 节点做最后一道检查：
-- 先按分句切开结论，找"这个数字属于谁"的归属词（base / big / large / small、步骤数 vs epoch 数）；
-- 同一结论里出现的两个变体标签，若与其在证据中的绑定关系相反（base↔large 对调、steps↔epochs 对调），判冲突并打回；
-- 证据里本来就存在两套数字时不硬判"错"，只要求结论的归属与至少一段证据一致。</p>
-<p>新增 <code>AttributionTest</code> 覆盖"对调必须拦、正确放行、单变体不误杀"。</p>
-<h4 id="445-">4.4.5 变体-数值绑定（真实论文写法）</h4>
-<p>外部评审用真实 BERT 第 3 页证据复测：原文写作 <code>BERTBASE (L=12, H=768, A=12, Total Parameters=110M) and BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M)</code>，旧变体表只认 <code>BERT-base</code> / <code>base model</code>，于是 <strong>BERT-base has 340M parameters</strong> 这类错误被放行。
-现在：归一化把紧连写法（<code>BERTBASE</code>/<code>BERTLARGE</code>，全大写）拆成 <code>bert base</code>；同句内按「变体 → 后面第一个带单位的数值」建立 <code>{base: 110M, large: 340M}</code> 绑定表（括号里的 <code>L=12</code>、<code>H=768</code> 裸数字不抢绑定）；答案的变体-数值与原文绑定不一致即拒绝。正例放行、对调/中文写法/<code>BERTLARGE has 110M</code> 均拦截。</p>
-<h3 id="45-prompt-guardrails">4.5 Prompt 与 Guardrails</h3>
-<h4 id="451-prompt">4.5.1 Prompt 版本库</h4>
-<p><code>prompts.py</code> 里每条规则都记录加入时间与原因。例如"不要用常识补全"这条，注释写的是实测发现模型会在检索为空时用训练记忆编造硬件配置。</p>
-<p>这样做的目的是<strong>可审计</strong>：答辩问"某条提示为什么这么写"，能查到它对应哪次实测失败。</p>
-<h4 id="452">4.5.2 三道护栏</h4>
+<h3>长文档验证的两个阶段</h3>
+<p>使用 Simon J. D. Prince 的公开教材《Understanding Deep Learning》作为 541 页样本。单机单次运行中，正文抽取耗时 5.9 秒，结构重建耗时 152.7 秒。正文分片 11,295 个，结构块 6,344 个，其中公式块 1,111 个。两个阶段独立计时。</p>
+<p>正文页、章节标题与跨章节检索均做了抽查。扫描件的 15 页结果衡量是否提取出文本，公式块数量衡量可定位对象，二者均不代表逐字符识别准确率。</p>
+<h3>工程回归</h3>
+<p>后端共 343 项测试，337 项通过、6 项跳过、0 项失败。GitHub Actions 分别检查后端、前端构建与 Docker 容器启动。单进程写入串行化后，原并发失败场景复测 60 次均通过。</p>
+<p>材料　docs/官方用例回归报告.md、docs/实验_长文档541页验证.md，以及公开仓库的持续集成记录。</p>
+<h2>6.5　部署、运行与复核</h2>
+<h3>在线试用</h3>
+<p>打开首页的在线工作台，勾选 BERT 原论文（1810.04805）。提问“请比较 BERT-Base 和 BERT-Large 的参数量、预训练设备与芯片数，并给出各自出处”。点击两个不同字段的引文，查看第 3 页的模型定义和第 13 页的训练说明。</p>
+<h3>本地启动</h3>
+<p>在项目根目录运行。Windows 使用 Python 3.12 与 Node.js 20 或兼容版本。首次构建需联网获取依赖。</p>
+<p><code>.\setup.ps1</code></p>
+<p><code>.\start.ps1</code></p>
+<p>浏览器访问 http://127.0.0.1:8000。也可用 Docker Compose 启动前后端和数据卷，容器启动后再执行冒烟检查。</p>
+<p><code>docker compose up -d --build</code></p>
+<p><code>python scripts/docker_smoke.py</code></p>
+<h3>模型与运行条件</h3>
 <table>
 <thead>
 <tr>
-<th>护栏</th>
-<th>作用</th>
-<th>设计原则</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>注入打标</strong></td>
-<td>文献里出现的"忽略以上指令"被标记为数据</td>
-<td>打标但不删证据——删了就看不到攻击长什么样</td>
-</tr>
-<tr>
-<td><strong>越权拦截</strong></td>
-<td>模型试图调用不存在的工具或越权参数时拦下</td>
-<td>在执行前拦，不是执行后回滚</td>
-</tr>
-<tr>
-<td><strong>诚信边界</strong></td>
-<td>检索为空时只提示不拒答</td>
-<td>拒答会让用户以为系统坏了；提示"检索不到，请补充关键词"更好</td>
-</tr>
-</tbody>
-</table>
-<p>每条护栏都配了"应当放行"的反例测试——防止护栏过严把正常请求也拦掉。</p>
-<h4 id="453">4.5.3 输出格式约束</h4>
-<p>模型必须输出结构化 JSON（<code>{action, args}</code> 或 <code>{claims: [...]}</code>）。<code>RF_MODEL_JSON_MODE</code> 可开启服务端 JSON 模式；不支持时用解析器兜底，解析失败降级到证据模式并明确告知用户。</p>
-<h4 id="454">4.5.4 审计记录成文</h4>
-<p><code>docs/Prompt审计记录.md</code> 把上述内容落成可核对条目：9 处模型调用点各自输出契约与失败路径；
-决策提示词的 20 条规则逐条写明编号、加入阶段、触发它的一次实测失败；输出格式的四道防线
-（解码约束 → <code>parse_decision</code> 五级容错 → 确定性裁判 → 打回反馈原文）；以及护栏的注入 6 模式 /
-诚信 3 模式 / 工具越权 / 元数据边界。可核对入口是 <code>GET /api/prompts</code>，不读源码也能看到版本号、
-HEAD 与每条规则的原因。</p>
-<hr>
-<h2 id="_4">五、核心功能实现</h2>
-<h3 id="51">5.1 版本演进：从"提示重复"到"逐句差异"</h3>
-<p><strong>要求</strong>：先传 v7 再传 v1，系统应基于内容语义（非文件名）检测重合，提示保留最新版，高级表现是自动对比并总结差异。</p>
-<p><strong>实现</strong>：</p>
-<ol>
-<li><strong>判重</strong>：解析完成时对正文做词集指纹，两篇相似度过阈值即提示。判据是正文而非文件名——实测下载的论文常被重命名为 <code>attention.pdf</code>，文件名完全丢失版本信息。</li>
-<li><strong>版本识别</strong>：从 PDF 正文（而非元数据）提取 arXiv 编号与版本号，因为大量 PDF 的元数据是空的。</li>
-<li><strong>逐句差异</strong>：<code>version_diff.build()</code> 把两版切成对齐单元，按相似度阈值判定「未变 / 仅编号移位 / 实质性改写 / 新增 / 删除」。</li>
-</ol>
-<p>v1 与 v7 实测：</p>
-<table>
-<thead>
-<tr>
-<th>指标</th>
-<th>数值</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>旧版单元</td>
-<td>244</td>
-</tr>
-<tr>
-<td>新版单元</td>
-<td>271</td>
-</tr>
-<tr>
-<td>未变</td>
-<td>187</td>
-</tr>
-<tr>
-<td>仅编号移位</td>
-<td>24</td>
-</tr>
-<tr>
-<td><strong>实质性改写</strong></td>
-<td><strong>115</strong>（改写 26 / 新增 58 / 删除 31）</td>
-</tr>
-</tbody>
-</table>
-<p>"仅编号移位"单独统计很关键：参考文献重新编号会让大量句子看起来"变了"，但实际只是 <code>[12]</code> 变成 <code>[15]</code>。不区分这一类，差异报告就会被噪声淹没。</p>
-<figure><img alt="图 3 版本对比" src="版本对比预览_改动列表.png"><figcaption><em>图 3　v1 → v7 逐句差异：左侧按章节汇总改动数，右侧按「改写 / 新增 / 删除」展示词级差异并可回原文页。</em></figcaption></figure>
-<h3 id="52">5.2 引用双向无损跳转</h3>
-<p><strong>"无损"的关键不在跳，而在跳到那一条。</strong></p>
-<p>正文里的 <code>[12]</code> 点开，要跳到第 10 页 References 区的<strong>第 12 条</strong>并高亮，而不是跳到 References 首页；条目上的"回到正文"要跳回第一处引用它的位置。</p>
-<p>实现：<code>intext.py</code> 建立双向索引——</p>
-<ul>
-<li>正向：扫描正文块里的 <code>[n]</code> 标记 → 条目编号；</li>
-<li>反向：从 References 条目反查哪些块引用了它；</li>
-<li><strong>对不上的编号不做成可点</strong>，而是如实列出。作者–年份制的论文不猜编号。</li>
-</ul>
-<p>实测 Transformer v7：40 条参考文献、66 处正文标记、反查表覆盖 40 条。</p>
-<figure><img alt="图 4 结构阅读中的引用条目" src="B3a_跳到参考文献条目.png"><figcaption><em>图 4　结构·引用视图：参考文献条目直接标出「正被引用 n 次」与「回到正文第 N 页」，对不上的编号不做成可点。</em></figcaption></figure>
-<p>不做"猜"是刻意的：与其猜一个页码相近的条目把人带过去，不如承认这条没解析出来。</p>
-<h3 id="53-future-work">5.3 图谱：四中心性互证与 Future Work 四态</h3>
-<h4 id="531">5.3.1 基石判定</h4>
-<p>四种中心性（PageRank / 介数 / 接近度 / 度数）各自有偏：PageRank 偏向被高质量节点引用的，介数偏向桥接不同子图的，度数只数边。</p>
-<p><code>graph_metrics.py</code> 的判定不依赖单一指标，而是<strong>两个独立指标同时靠前</strong>才判 <code>foundation</code>：</p>
-<blockquote>
-<p>PageRank 0.224 与被引次数 15 同时排进前 7 名，两项独立指标都靠前，是这个方向绕不开的文献。</p>
-</blockquote>
-<p>理由见第 7.1 节的实验：PageRank 与入度的外部效度接近（ρ 0.543 vs 0.557），而介数明显偏弱（0.388）。所以"基石"用前两者互证，介数只用于识别 <code>bridge</code> 角色（图结构角色，不是重要性排名）。</p>
-<p>规模小时（<code>MIN_FOR_PATH</code> 以下）不计算介数与接近度——20 个节点的小图上，介数极度依赖某条具体边是否存在。</p>
-<figure><img alt="图 5 引用图谱与核心文献筛选" src="C5_图谱节点详情.png"><figcaption><em>图 5　引用图谱与基石表（截图取自 22 篇历史样本、20 节点、不含 541 页教材时的界面；23 篇全库为 21 节点）：基石行带虚线外圈，表内同时给出 PageRank、被引、介数与判据，点节点可看理由。</em></figcaption></figure>
-<h4 id="532-future-work">5.3.2 Future Work 去重与"是否已解决"</h4>
-<p><strong>要求</strong>：自动提炼去重的 Future Work 创见，结合时间线排除已被后续论文解决的旧 idea。</p>
-<p>实现分四态：</p>
-<table>
-<thead>
-<tr>
-<th>状态</th>
-<th>含义</th>
-<th>判定方式</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>solved</code></td>
-<td>已被后续论文解决</td>
-<td>存在更晚的论文明确回应了这个问题</td>
-</tr>
-<tr>
-<td><code>partial</code></td>
-<td>部分解决</td>
-<td>有后继工作但覆盖不全</td>
-</tr>
-<tr>
-<td><code>open</code></td>
-<td>仍开放</td>
-<td>更晚的论文仍把它列为未来工作</td>
-</tr>
-<tr>
-<td><code>unchecked</code></td>
-<td>无法判定</td>
-<td>缺时间线或缺少候选后继</td>
-</tr>
-</tbody>
-</table>
-<p><strong>为什么允许模型复核</strong>：纯词面匹配判不出"这个问题有没有被别人解决"——同一个问题可以有完全不同的表述。</p>
-<p>但要防幻觉，所以设计了三道限制：</p>
-<ol>
-<li><strong>只复核"词面判不出且有候选后继"的</strong>——词面能判的直接判，不浪费调用；</li>
-<li><strong>模型只选候选编号</strong>，页码与原文由本地提供——模型不能自己编出处；</li>
-<li><strong>查库落库，同一问题不重复问</strong>——防抖动；断网自动退回词面判据。</li>
-</ol>
-<p><strong>12-24 收紧（外部评审反例）</strong>：原规则放过了 ViT→CLIP 的假阳性（共享词只有 2019/2020/2020b，或模型把
-CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的发布声明当成开放问题。现在：
-- 引用编号/年份不进信息词；共享实词门槛 2→3 <strong>且必须共享短语</strong>；点名了模型/系统的方向，证据句必须也提到它；
-- 候选池排除"带 <code>et al.</code> 又不带第一人称"的综述引用句；模型复核要求返回 <code>confidence</code>，<strong>只采信 <code>high</code></strong>，
-  且提示写明"只认该论文自己做的工作，同主题相关工作不算"；发布声明句（<code>we release / publicly available</code>）两边都排除。</p>
-<p>全库实测（23 篇含 541 页教材，线上 12-24 22:00 实测）：原文自述方向 <strong>54 条</strong>，去重合并 6 条后剩 <strong>48 条</strong>，展示前 40 条（8 条超出展示上限）；
-判定为 <strong>0 solved / 0 partial / 0 open / 40 unchecked</strong>——词面判据先找了 2 条候选（BERT→GPT-3、Longformer→Fastformer），都被模型高置信度否决
-（前者主题相近但未解决同一问题，后者是加性注意力而非滑动窗口，机制不同），保留 <code>model_rejected</code> 并在面板展示否决理由；词面命中但未经复核的只显示「候选回应」，不再标「已被解决」。
-【历史快照】第三轮实测（同一库、同一晚稍早）为 1 solved / 39 unchecked（当时只否决了 BERT→GPT-3），该快照只作时间线记录，不代表当前线上状态（见 <code>docs/FutureWork_真实正例.md</code>）——
-"明确回应"的采信门槛，原判 11 条 solved 的经复核全是假阳性。unchecked 占满不是机制失效：机制是否工作
-由受控用例 <code>scripts/demo_future_work.py</code> 验证（2019 年提出句 + 2020 年后继论文的明确成果句 → 判 solved 并贴出证据句）。</p>
-<figure><img alt="图 6 Future Work 四态" src="未来工作判定.png"><figcaption><em>图 6　Future Work 条目：每条给状态标签、原文摘录与「原文第 N 页」锚点；无后继时明写"无从对照，不判"。</em></figcaption></figure>
-<h3 id="54">5.4 跨文献对比</h3>
-<h4 id="541">5.4.1 字段化的表，而不是一段话</h4>
-<p>对比任务的输出是结构化表格：每行一个字段（硬件、参数量、训练步数、归一化位置……），每格要么有带锚点的证据，要么明确标"未找到"。</p>
-<p>这比"生成一段对比总结"难，但有用得多：用户可以逐格核对，也能看出哪篇论文没报告某项。</p>
-<h4 id="542">5.4.2 缺项的处理</h4>
-<p>三种情况区分对待：</p>
-<ul>
-<li><strong>论文确实没报告</strong> → 标 missing，不留空；</li>
-<li><strong>报告了但没检索到</strong> → 标 missing 并附上试过的检索式，用户可以判断是检索问题；</li>
-<li><strong>正文与表格冲突</strong> → 标 conflict，两处出处都保留，跨篇倍数只使用已核对的数值。</li>
-</ul>
-<h4 id="543">5.4.3 并行取证的实测结论（诚实记录）</h4>
-<p>曾把"同字段下的各篇取证"并行化（<code>_build_cell</code> 纯函数 + 线程本地事件缓冲 + <code>pool.map</code> 保序）。</p>
-<p>实测 3 篇 × 3 字段：串行 0.17s / 并行（3 线程）0.14s，差别在噪声范围内。</p>
-<p>原因很直接：这一层取证基本是本地 SQLite 查询，没有网络或模型调用的等待可重叠。而并行的代价是实在的——多线程写让 <code>readonly database</code> 偶发变多。</p>
-<p><strong>结论：默认关闭（<code>CELL_WORKERS=1</code>），代码与测试保留，<code>RF_CELL_WORKERS=3</code> 可开。</strong> 这不是"做不了"，是"当前数据上没收益还有害"。</p>
-<h3 id="55">5.5 联动翻译：按结构锚点，不按百分比</h3>
-<p>中英对比模式的两侧滚动同步，早期实现用"滚动百分比对齐"，实测在两个方向上都会出错：两侧内容长度不同时，百分比相同的位置根本不是同一段落。</p>
-<p>改为按 <code>block_id</code> 对齐：两侧是同一批块的不同语言版本，<code>block_id</code> 天然恒等映射。同屏显示时按块的位置对齐，拖动一侧则另一侧滚到<strong>同一块</strong>，而不是同一百分比。</p>
-<p><code>sync.ts</code> 只有 70 行，但注释里写清了"钳到 [0,1] 会把跟随栏硬拉上去"这个坑——这是被 bug 咬过才写得出的。</p>
-<hr>
-<h2 id="_5">六、测试与部署</h2>
-<h3 id="61">6.1 测试策略</h3>
-<p><strong>343 项回归，约 15 秒跑完。</strong> 组织原则：</p>
-<table>
-<thead>
-<tr>
-<th>类别</th>
-<th>数量级</th>
+<th>配置项</th>
 <th>说明</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>单元测试</td>
-<td>大头</td>
-<td>裁判、解析、检索、图谱各自的纯函数</td>
+<td>服务连接</td>
+<td>按 .env.example 配置 RF_MODEL_BASE_URL、RF_MODEL_NAME 和 RF_MODEL_API_KEY。仅将凭据写入运行环境。</td>
 </tr>
 <tr>
-<td>集成测试</td>
-<td>数十</td>
-<td>上传 → 解析 → 检索 → 核验的端到端</td>
+<td>离线方式</td>
+<td>RF_MODEL_MODE=disabled 用于本地证据模式。语义模型缺失时可用 LSA。外部检索和模型调用另需网络或本地服务。</td>
 </tr>
 <tr>
-<td>契约测试</td>
-<td>十余</td>
-<td>四个核心数据结构的字段稳定性</td>
+<td>诊断入口</td>
+<td>/api/health 显示服务与运行能力。/api/prompts 返回决策提示词目录。检查模型、OCR、向量后端和证书验证状态。</td>
 </tr>
 </tbody>
 </table>
-<p><strong>关键设计：测试不依赖模型。</strong> 所有模型调用被 mock，裁判与检索的测试完全确定性。这保证 CI 可在无网络、无 key 的环境跑。</p>
-<p><strong>测试基础设施的几个细节</strong>（都来自踩坑）：</p>
-<ul>
-<li>CI 固定 ruff 版本——规则集随版本变化，浮动版本会让 CI 在某个早上突然变红，且原因与代码无关；</li>
-<li>CI 里不写 <code>python -m unittest ... | tail</code>——管道的退出码是 <code>tail</code> 的，失败会被当成通过；</li>
-<li>6 个测试文件统一用 <code>setdefault('RF_DATA_DIR', ...)</code> 而非强制赋值——<code>app.config</code> 在首个 import 时固化路径，强制赋值在导入顺序不对时完全无效，两个测试会共用一份库；</li>
-<li>CI 曾因锁文件里 <code>numpy==2.5.5</code> 要求 Python ≥3.12、而工作流还写着 3.11 而判红——测试本身没问题，把 CI 与 <code>Dockerfile</code> 统一到 3.12 后恢复绿色；</li>
-<li>并发写库的偶发（曾约 5%）在 12-21 复现到根因：<code>documents.py</code> 的 <code>UPDATE</code> 在 <code>write_guard()</code> 内仍偶发 <code>attempt to write a readonly database</code>，而全项目还有 19 处写库路径未持锁。修法不是继续补锁，而是在 <code>db.connect()</code> 层统一用 <code>threading.RLock()</code> 串行化进程内 DB 访问（<code>write_guard()</code> 保留为同一把锁的别名）。修复前失败的用例连跑 <strong>60/60 通过</strong>。</li>
-</ul>
-<h3 id="62">6.2 部署：五个只有真实环境才暴露的坑</h3>
-<p>在线演示的发布与赛前回归暴露的问题，每一条都是真问题：</p>
+<h3>分层复核</h3>
+<p>先运行后端测试。再在独立数据目录中导入样本，按需配置模型，最后执行场景验收。正式运行前先确认测试目录与个人资料目录隔离。</p>
+<p><code>python -m unittest discover -s backend/tests -p "test_*.py"</code></p>
+<p><code>python scripts/run_acceptance.py --with-model</code></p>
+<p>启动参数、语料准备与复核前提详见 README.md 和 docs/部署指南.md。</p>
+<h2>七、技术创新与应用创新</h2>
+<h3>7.1　技术创新　让证据在三次转换中保留出处</h3>
+<p>一段论文原文从 PDF 进入检索索引，从候选片段进入模型回答，再从回答进入跨文献对比表。每次转换都可能丢失上下文。ResearchFlow 在三个位置分别保留表格行、证据编号和单元格来源。</p>
 <table>
 <thead>
 <tr>
-<th>#</th>
-<th>现象</th>
-<th>根因</th>
-<th>修法</th>
+<th>转换位置</th>
+<th>设计贡献与可观察结果</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>1</td>
-<td>安装依赖失败</td>
-<td>部署包用 <code>requirements-lock</code>，<code>numpy==2.5.5</code> 要求 Python ≥3.11，沙箱更老</td>
-<td>部署包改用范围版依赖，lock 仍留给本地/CI</td>
+<td>版面到索引</td>
+<td>把表头、单元格和行坐标关联起来。检索 Base 参数量时，读者能定位到包含 65M 的那一行。</td>
 </tr>
 <tr>
-<td>2</td>
-<td>首页 404，API 正常</td>
-<td>沙箱把 <code>dist</code> 当构建产物剔除</td>
-<td>部署包改用 <code>static/</code>，后端按多路径找入口</td>
+<td>候选到回答</td>
+<td>让模型选用已有证据编号，程序单独检查数值与归属。错误前提纠正还要区分被否定的数字和答案断言。</td>
 </tr>
 <tr>
-<td>3</td>
-<td>每次调用都 SSL 证书失败</td>
-<td>沙箱证书链不在 certifi 里（同地址 <code>verify=False</code> 能通、返回 401）</td>
-<td>注入 certifi CA；默认严格校验，显式 <code>RF_INSECURE_TLS=1</code> 才关闭，并通过 <code>/api/health</code> 的 <code>tls_verify</code> 如实暴露</td>
-</tr>
-<tr>
-<td>4</td>
-<td>需要代理的环境连不出去</td>
-<td>7 处 httpx 调用写了 <code>trust_env=False</code></td>
-<td>改为遵循环境代理</td>
-</tr>
-<tr>
-<td>5</td>
-<td>服务在低内存机器上跑几十分钟后整个进程退出</td>
-<td>OpenBLAS 线程池申请内存失败（<code>Memory allocation still failed after 10 retries</code>）；系统可用内存只剩 1.17 GB 时必现</td>
-<td>启动脚本、<code>Dockerfile</code> 与 <code>run_server.py</code> 固定 <code>OPENBLAS_NUM_THREADS=1</code>、<code>OMP_NUM_THREADS=1</code>，此后不再复现</td>
+<td>回答到对比表</td>
+<td>按字段保存原文、文献、页码和坐标。即使同一篇论文贡献了多个字段，每条引文仍可回到各自的页面。</td>
 </tr>
 </tbody>
 </table>
-<p><strong>第 3 条最值得记录</strong>：健康检查一直报 <code>configured</code>，而实际每次调用都静默降级成证据模式。配置态和可调用态是两件事。为此加了 <code>/api/diagnostics</code>（<code>RF_DIAGNOSTICS=1</code> 才开放），返回 CA 路径、代理状态、TLS 探测结果——没有它，只能靠猜是 DNS、代理还是证书。</p>
-<p>第 5 条则提醒：演示现场"刚打开还好好的"不一定是代码问题，资源约束同样会让服务静默消失；把它写进启动脚本和镜像，比现场排查可靠。</p>
-<h3 id="63">6.3 可复现性</h3>
-<table>
-<thead>
-<tr>
-<th>项</th>
-<th>措施</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>依赖</td>
-<td><code>requirements-lock.txt</code>（后端精确）、<code>package-lock.json</code>（前端）</td>
-</tr>
-<tr>
-<td>环境变量</td>
-<td><code>.env.example</code> 模板，真实 <code>.env</code> 不在版本库</td>
-</tr>
-<tr>
-<td>CI</td>
-<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 343 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 20 条、工具 8 个）</td>
-</tr>
-<tr>
-<td>容器</td>
-<td><code>Dockerfile</code> 基于 <code>python:3.12-slim</code>，按锁文件安装依赖并固定 BLAS 单线程；镜像构建与容器运行均在 CI 中实测通过</td>
-</tr>
-<tr>
-<td>干净环境验证</td>
-<td>按 lock 重建 venv，343 项（337 通过、6 跳过、0 失败），与开发环境结果一致</td>
-</tr>
-<tr>
-<td>一键验收</td>
-<td><code>scripts/run_acceptance.py</code> 输出可核对的 markdown 报告</td>
-</tr>
-</tbody>
-</table>
-<h3 id="64">6.4 性能与资源</h3>
+<h3>7.2　应用创新　围绕科研判断组织阅读操作</h3>
+<p>做复现笔记时，研究者关心配置能否核实。阅读新版论文时，关心哪句话值得重读。梳理一个方向时，关心哪篇论文奠定基础、哪篇连接分支，以及后来的工作究竟怎样回应了原问题。工作台把这些判断分别落到可操作的界面。</p>
 <table>
 <thead>
 <tr>
 <th>场景</th>
-<th>实测</th>
+<th>使用者能做的判断</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>541 页 PDF 解析</td>
-<td>真实教材：抽取 5.9s / 结构重建 152.7s；合成件 24.9s / 内存 +8 MB</td>
+<td>复现准备</td>
+<td>比较同一模型的不同设置，逐项打开出处，发现参数和单位混用。</td>
 </tr>
 <tr>
-<td>23 份文献（22 篇论文 + 541 页教材）图谱</td>
-<td>21 节点 69 边（5 基石 + 2 桥接），实时计算无卡顿</td>
+<td>版本复读</td>
+<td>跳过纯编号变化，按章节复核新增、删除和改写的句子。</td>
 </tr>
 <tr>
-<td>后端回归</td>
-<td>343 项 / 约 15 秒</td>
-</tr>
-<tr>
-<td>前端构建</td>
-<td><code>tsc -b &amp;&amp; vite build</code> 约 1.5 秒</td>
-</tr>
-<tr>
-<td>语义向量首次构建</td>
-<td>3 篇 × 15 页 × 3 版本：11.5 秒；之后进程内 0.06 秒，磁盘缓存跨进程复用</td>
-</tr>
-<tr>
-<td>单题端到端（Agent）</td>
-<td>命中题中位 3.1 秒（12 题实测，<code>docs/实验_定位成本与耗时.md</code>）</td>
+<td>选文与追踪</td>
+<td>区分基石和桥接角色，查看推荐理由，再对照后继论文中的成果句与原问题。</td>
 </tr>
 </tbody>
 </table>
-<p>长文档不 OOM 的关键是 MuPDF 位图的即时释放：<code>pymupdf.TOOLS.store_shrink()</code> 每 10 页收缩一次 store。不这么做，扫描件的位图会一直累积在 store 里。</p>
-<hr>
-<h2 id="_6">七、创新点</h2>
-<p>按要求单列。以下每一条都能在仓库里找到对应实现与实测数据。</p>
-<h3 id="71">7.1 技术创新点</h3>
-<p><strong>（1）兜底路径与模型路径共用同一套裁判</strong></p>
-<p>绝大多数 RAG 系统的"降级"意味着放弃校验：模型不可用 → 换成规则提取 → 直接输出。本项目要求<strong>兜底合成的结论同样要过裁判</strong>——没有原文支撑的结论一样被移除。</p>
-<p>这让"抗幻觉"从 prompt 层的问题变成工程层的问题：不是靠提示词求模型别说错，而是任何路径进来的结论都要过同一把尺子。</p>
-<p><strong>（2）堵住核验的两个逃生通道</strong></p>
-<p>实测发现模型有两条绕过核验的路径：跨文献借数字、同数字换单位。前者通过校验 <code>document_id</code> 归属堵住，后者通过设备数量与单位的联合校验堵住。</p>
-<p>这类问题在"只校验数字是否存在"的实现里不会被发现，因为通过的样例看起来完全正常。</p>
-<p><strong>（3）混合检索的融合方式有据可依</strong></p>
-<p>用 RRF 而非加权求和，理由是两路分数不可比（BM25 无上界、余弦在 [0,1]），加权求和等于让量纲大的那路主导。<code>DENSE_WEIGHT=0.45</code> 由实测确定，注释记录了调参依据。</p>
-<p><strong>（4）图谱指标的外部效度检验</strong></p>
-<p>不只说"我们用 PageRank 找基石"，而是进一步验证：库内指标与 OpenAlex 全局被引的秩相关是多少。</p>
-<p>结果（20 样本，12-24 用并列平均秩重算）：入度 ρ=0.557、PageRank ρ=0.543、介数 ρ=0.388。</p>
-<p><strong>这个实验部分否定了我们自己的设计</strong>——PageRank 相对入度没有优势。因此"基石"判定改用两者互证，介数只用于识别桥接角色。实验文档见 <code>docs/实验_图谱指标外部效度.md</code>。</p>
-<p>主动报告对自身设计不利的结果，比只报告有利结果更能说明方法论是诚实的。</p>
-<p><strong>（5）Future Work 判定的三道防幻觉限制</strong></p>
-<p>允许模型复核"某问题是否已被解决"，但：只复核词面判不出的、模型只选候选编号（页码由本地提供）、查库落库防抖动、断网自动退回词面判据。</p>
-<p><strong>（6）稠密通道"有模型用语义、无模型回退 LSA"</strong></p>
-<p>同一套检索接口下双后端可切换：模型缺失或推理失败自动降级，RRF 融合与上层代码不变，后端状态在 <code>/api/health</code> 如实暴露。同时公开"换成语义后端后 12 题命中率没有提升"的结果——把能力升级与效果归因分开陈述。</p>
-<h3 id="72">7.2 应用创新点</h3>
-<p><strong>（1）版本演进的"仅编号移位"单独统计</strong></p>
-<p>v1 与 v7 对比时，参考文献重新编号会让大量句子看起来"变了"。把"仅编号移位"从"实质改写"里分离出来（24 vs 115），差异报告才可用。</p>
-<p><strong>（2）引用跳转的"无损"标准</strong></p>
-<p>不是跳到 References 首页，而是跳到第 12 页那一条并高亮。对不上的编号不做成可点——宁可承认没解析出来，也不猜一个相近的条目带人过去。</p>
-<p><strong>（3）对比表的缺项语义化</strong></p>
-<p>区分"论文没报告"、"报告了但没检索到"、"正文与表格冲突"三种情况。第一种是事实，第二种是系统局限，第三种需要人工裁决——混在一起标"未找到"，用户无法判断该信谁。</p>
-<p><strong>（4）双语同步按结构锚点而非滚动百分比</strong></p>
-<p>按 <code>block_id</code> 恒等映射对齐，避免了"两侧长度不同导致百分比相同但段落不同"的错误。</p>
-<p><strong>（5）图注与图块按版式约束配对并互跳</strong></p>
-<p>不依赖模型，用同页、上下间隙、水平交叠三条版式约束把图与图注连起来，双向跳转；找不到合格图注就不配，不拿一张相近的图硬凑。</p>
-<p><strong>（6）一条引文只到它自己的页</strong></p>
-<p>跨文献对比的证据逐格保留原始 <code>text / page / bbox</code>，第 3 页的参数句不会并进第 13 页的硬件引文（早期按文档汇总各格文字，标"第 3 页"的引文里出现第 13 页的 TPU 数量，第五轮复审揪出并修掉）；跨字段信息走独立的 <code>key_facts</code>。</p>
-<h3 id="73">7.3 关于创新程度的说明</h3>
-<p>需要如实说明：<strong>本项目的技术内核是高质量的系统工程与组合式创新，不是算法原创。</strong></p>
-<p>PageRank、介数中心性、BM25、RRF、SVD 都是成熟方法；本项目的工作在于<strong>把它们组合成一个可核验的系统</strong>，并针对科研场景的具体失败模式（跨文献借数字、版本噪声、未报告与未检索到的混淆）设计了对应的机制。</p>
-<p>在评分标准「学术算法与图谱挖掘创新」这一项上，我们拿不出新算法，能拿出的是一个带外部效度检验的指标体系，以及一份主动报告不利结果的实验记录。</p>
-<hr>
-<h2 id="_7">八、总结与展望</h2>
-<h3 id="81">8.1 已完成</h3>
-<ul>
-<li>六大功能模块全覆盖，官方测试用例 12/12 通过（0 SKIP）</li>
-<li>343 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
-<li>在线演示可用，Agent 模式端到端跑通；Docker 镜像在 CI 内实际构建并起容器通过冒烟</li>
-<li>图谱在 22 篇历史样本（不含 541 页教材）上成型：20 节点、69 边；加入教材后 23 篇全库为 21 节点、69 边、5 基石 + 2 桥接</li>
-<li>四份可复核的实验：图谱指标外部效度（ρ 0.557/0.543/0.388）、Agent 价值对照（公平化重跑：基线 12/12 vs Agent 12/12，步数 1 vs 2.1、耗时 1.7s vs 5.0s）、
-  定位成本（12 题需逐页确认 76 页 vs 系统 1 个锚点页）、表格检索三处修复前后的对照</li>
-<li>并发写库偶发已根治（<code>connect()</code> 层 RLock，失败用例 60/60 通过）</li>
-<li>一份可核对的 Prompt 审计记录（9 处调用点、20 条规则逐条溯源）</li>
-</ul>
-<h3 id="82">8.2 已知边界</h3>
-<p>写在正文里，而不是等人来问：</p>
+<h3>7.3　实验怎样影响设计</h3>
+<p>单跳任务的对照结果支持为简单问题保留直接取证路径。ALBERT 案例揭示补查的具体收益。图谱外部对照则帮助选择适合不同研究问题的指标。三组结果分别指向检索成本、字段覆盖与选文依据。</p>
+<h2>八、总结与展望</h2>
+<h3>8.1　回到研究者最初的问题</h3>
+<p>读者现在可以回答首页的问题。BERT-Base 使用 4 个 Cloud TPU，共 16 颗 TPU 芯片。BERT-Large 使用 16 个 Cloud TPU，共 64 颗芯片。无论引用哪一个 16，都可以在原文中重新核对它的单位、模型和训练条件。</p>
+<h3>8.2　验证范围与后续工作</h3>
+<p>目前的实验主要覆盖 Transformer 相关英文文献及一册教材。下一阶段将从检索、阅读和部署三个方面扩大验证范围，分别检验效果、使用成本和运行稳定性。</p>
 <table>
 <thead>
 <tr>
-<th>边界</th>
-<th>现状</th>
-<th>根因</th>
+<th>主题</th>
+<th>下一步验证设计</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>Agent 自主性有限</strong></td>
-<td>单 agent 受限 ReAct，6 步预算，无显式 plan 对象、无并行工具调用、无跨任务记忆</td>
-<td>有意收权：预算是可解释性的前提，但不否认这压低了"自主性"的得分上限</td>
+<td>检索与规划</td>
+<td>扩充跨领域、跨表格和跨篇任务。预先标注证据页，对三种检索配置分别比较 Recall@k 与 nDCG，再观察补查能否找回缺项。</td>
 </tr>
 <tr>
-<td><strong>语义后端命中率收益测不出</strong></td>
-<td>12-24 复核轮 bge-small 与 LSA 都是 12/12（题目已到天花板）；旧轮 8/12 vs 9–10/12 的差值随表格入索引与判分修正作废</td>
-<td>12 道单跳事实题区分度耗尽；语义后端保留为默认能力但不宣称收益</td>
+<td>科研阅读</td>
+<td>组织读者分别使用 PDF 查找和证据跳转，记录完成同一核对任务的时间、误填次数和复核路径。</td>
 </tr>
 <tr>
-<td><strong>长文档（541 页教材）实测</strong></td>
-<td>正文抽取 5.9s、结构重建 152.7s、结构块 6,344（公式 1,111）、标题树/跨章节检索/页读取均通过；教材单文档不建 LSA（矩阵 258MB 会 OOM，退回 BM25 标 sparse）</td>
-<td>12-24 实测，脚本 <code>scripts/verify_udl_longdoc.py</code>；见 <code>docs/实验_长文档541页验证.md</code></td>
+<td>公式与后续工作</td>
+<td>增加公式语义检索样本。为后续研究判定补充明确正例和近似反例，分别报告误判与遗漏。</td>
 </tr>
 <tr>
-<td><strong>复杂任务 Agent 对照（8 题）</strong></td>
-<td>固定流程 6/8、Agent 7/8（多文献、错误前提、拒答、多步补搜）；平均 1.0 步 / 1.2 s → 3.5 步 / 5.6 s（约 4.5 倍耗时）；两组均未过 T5 最大模型训练步数题（S1），基线另错 ALBERT 表格题（S2），Agent 答对 S2</td>
-<td>见 <code>docs/实验_复杂任务Agent对照.md</code>；样本小，只反映该组任务</td>
-</tr>
-<tr>
-<td><strong>Future Work 全库 0 solved / 40 unchecked</strong></td>
-<td>词面判据 3 条候选（含 Longformer→Fastformer）逐条质询模型后全部被高置信度否决，保留 <code>model_rejected</code> 与否决理由；机制由受控用例验证（2019 提出句 + 2020 后继成果句 → solved）</td>
-<td>见 <code>docs/FutureWork_真实正例.md</code>（含改判记录）；不降门槛凑正例；1 solved / 39 unchecked 为 12-24 稍早历史快照</td>
-</tr>
-<tr>
-<td><strong>单跳事实题上 Agent 命中率与固定流程持平</strong></td>
-<td>公平化重跑（同检索器、同模型、修好题面与判分）：基线 12/12 vs Agent 12/12；Agent 平均 2.1 步 / 5.0 s，基线 1 次调用 / 1.7 s</td>
-<td>这类题的瓶颈在检索与解析，不在"要不要多走一步"；Agent 的收益要靠在多跳题、拒答题上另行度量</td>
-</tr>
-<tr>
-<td><strong>公式未结构化</strong></td>
-<td>只定位、保全原文，不做 LaTeX 还原；评估记录见 <code>docs/评估_公式LaTeX还原未做.md</code></td>
-<td>不可靠的还原会污染证据链；PyMuPDF 的 span 拿不到分式/根号结构</td>
-</tr>
-<tr>
-<td><strong>无检索指标评测</strong></td>
-<td>没有 Recall@k / nDCG，也没有"混合检索 vs 单路"的量化对照</td>
-<td>已知最大的方法论缺口</td>
-</tr>
-<tr>
-<td><strong>无真人效率数据</strong></td>
-<td>只有代理指标：定位页数（76 页 vs 1 锚点页）与耗时（中位 3.1 秒）；无真人计时、无真实用户使用记录</td>
-<td>时间窗内不可完成；不以代理指标冒充用户数据</td>
-</tr>
-<tr>
-<td><strong>并发写只覆盖单进程</strong></td>
-<td>进程内由 <code>connect()</code> 层 RLock 串行化（失败用例 60/60 通过）；多进程/多实例部署未验证</td>
-<td>当前部署形态是单进程 + SQLite WAL；多实例需要单写连接架构</td>
-</tr>
-<tr>
-<td><strong>多智能体未做</strong></td>
-<td>三角色是同一循环的三套提示</td>
-<td>对外称"单 agent + 路由"</td>
+<td>并发与部署</td>
+<td>以多进程和多实例为独立测试场景，测量写入冲突、等待时间和恢复行为。</td>
 </tr>
 </tbody>
 </table>
-<h3 id="83">8.3 下一步</h3>
-<p>按"能否复用"排序，而非按分值：</p>
-<ol>
-<li><strong>补检索指标评测</strong>（Recall@k / nDCG；BM25 vs LSA vs bge-small 三路对照）——这是最该补的方法论缺口，也能回答"语义后端为什么没在 12 题上体现优势"：是题目集太小，还是召回与引用选择要分开量。</li>
-<li><strong>把题集扩大</strong>（12 题 → 50 题以上，覆盖表格、公式、跨篇）并固定判定脚本，减小单题波动对结论的影响。</li>
-<li><strong>公式语义化</strong>（不是 LaTeX 还原）——用模型为公式块生成一句语义描述，使其进入可检索知识。</li>
-<li><strong>多实例部署的写路径</strong>——当前 RLock 只保证单进程串行；若要多 worker 部署，需要单写连接或任务队列。</li>
-</ol>
-<h3 id="84">8.4 一句话总结</h3>
-<p>这个项目想证明的不是"模型能读论文"，而是<strong>"模型读论文这件事可以被审计"</strong>：每条结论有出处，每个出处能跳转，每次核验有记录，每次失败有说明。</p>
-<hr>
-<h2 id="_8">附录：可复现命令</h2>
-<pre><code class="language-bash"># 后端回归
-python -m unittest discover -s backend/tests -p &quot;test_*.py&quot;
-
-# 代码规范
-ruff check backend scripts
-
-# 官方用例回归
-RF_DATA_DIR=data_test python scripts/run_acceptance.py --with-model
-
-# Agent 价值对照（12 题；--mode baseline / agent）
-RF_DATA_DIR=data_test python scripts/evaluate_agent_value.py --mode agent
-
-# 定位成本（12 题，复用上面的 agent 缓存）
-RF_DATA_DIR=data_test python scripts/measure_lookup_cost.py
-
-# 语义向量模型下载与 sha256 校验（可选；不装则自动回退 LSA）
-python scripts/fetch_embedding.py
-
-# 容器冒烟（镜像起容器后）
-RF_BASE=http://127.0.0.1:8000 python scripts/docker_smoke.py
-
-# 图谱指标外部效度
-RF_DATA_DIR=data_test python scripts/evaluate_graph_metrics.py
-
-# 批量导入一个领域的文献
-RF_DATA_DIR=data_test python scripts/import_corpus.py
-
-# 构建可部署目录
-python scripts/prepare_deploy.py --with-env
-</code></pre>
-<p>相关文档：</p>
-<ul>
-<li><code>docs/Prompt审计记录.md</code> — 9 处模型调用点、20 条规则逐条溯源、护栏与测试证据</li>
-<li><code>docs/实验_Agent价值对照.md</code> — 12-24 复核轮（基线 12/12 vs Agent 12/12）与两轮语义后端对照</li>
-<li><code>docs/实验_定位成本与耗时.md</code> — 76 页逐页确认 vs 1 个锚点页，含口径与局限</li>
-<li><code>docs/实验_图谱指标外部效度.md</code> — ρ 0.557 / 0.543 / 0.388 的完整数据与局限</li>
-<li><code>docs/评估_公式LaTeX还原未做.md</code> — 为什么不做公式还原、试过什么</li>
-<li><code>docs/官方用例回归报告.md</code> — 3.1/3.2/3.3 逐条实测</li>
-<li><code>docs/契约.md</code> — 四个核心数据结构</li>
-<li><code>docs/第四阶段工作记录.md</code> — 各阶段的设计决策与踩坑记录</li>
-</ul></body></html>
+<h3>8.3　作品来源与复核入口</h3>
+<p>作品由李旭在本人本届省赛版本上继续开发，省赛代码保留在 backup-provincial-2026-11-16 分支。国赛版本增加动态工具选择、跨篇证据核验、逐句版本比较和研究脉络分析。第三方依赖与文献来源见 THIRD_PARTY.md。</p>
+<p><a href="https://researchflow-reader.app.workbuddy.host/?sharecode=EJABCGDLWS">在线试用</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/commits/cb42af1/">开发历史</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/blob/cb42af1/backend/app/loop.py">决策循环</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/blob/cb42af1/backend/app/prompts.py">规则目录</a>　　 <a href="https://github.com/lsxm1/ResearchFlow/blob/cb42af1/backend/app/graph_metrics.py">图谱实现</a></p>
+<p>研究者可以从一个答案出发，回到作者写下这项结论的地方，自己判断证据是否充分。</p>
+<p>技术说明对应程序版本 cb42af1。实验结果沿用各自记录的样本与日期。</p></body></html>
