@@ -1347,20 +1347,28 @@ class AgentRun:
             'schedule': ('schedule', ('100000 steps', '100,000', '300000', '300,000', '1000000', '1,000,000',
                                       '1m steps', '训练步数', '步数', '迭代')),
         }
-        corpus = ' '.join((e.get('text') or '') for e in self.state.evidence).lower()
+        by_doc: dict[str, str] = {}
+        for e in self.state.evidence:
+            d = e.get('document_id') or ''
+            by_doc[d] = (by_doc.get(d, '') + ' ' + (e.get('text') or '')).lower()
         for field_key in fields:
             if field_key not in groups:
                 continue
             _, cues = groups[field_key]
-            if any(c in corpus for c in cues):
-                continue  # 该字段的证据已在池里，不算漏查
-            # 答案里断言缺的是哪篇论文：按论文简称找
+            # 答案里断言缺的是哪篇论文：按论文简称找（"BERT 未报告训练设备" → BERT 这篇）
             for doc_id in self.document_ids:
                 name = self._doc_short_name(doc_id)
                 if not name:
                     continue
-                if name.lower() in text or doc_id.lower() in text:
-                    return doc_id, field_key
+                if name.lower() not in text and doc_id.lower() not in text:
+                    continue
+                # 按论文逐篇判：该篇自己的证据里没有这个字段、且检索式也从未带过该字段关键词 → 漏查
+                if any(c in by_doc.get(doc_id, '') for c in cues):
+                    continue  # 这篇的该字段证据已在池里（即使没找到），不算漏查
+                tried = ' '.join(self.state.queries).lower()
+                if any(k in tried for k in groups[field_key][1]):
+                    continue  # 检索式已经找过该字段 → 模型明知没找到才断言，不拦
+                return doc_id, field_key
         return None
 
     def _doc_short_name(self, doc_id: str) -> str:

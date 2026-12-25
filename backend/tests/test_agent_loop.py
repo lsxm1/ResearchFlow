@@ -850,11 +850,20 @@ class CoverageNudgeTest(unittest.TestCase):
 
     def test_claim_miss_detection(self):
         run = AgentRun(self.QUESTION, {}, None, ['bert', 'trans'])
+        # 证据里有 Transformer 的 P100（hardware 词出现）但 BERT 这篇没有 TPU 句：
+        # 按篇判覆盖——BERT 的 hardware 没检索过 → 触发补查
         run.state.evidence = [{'id': 's1', 'document_id': 'bert', 'page': 14,
-                               'text': 'BERT was trained for 1M steps.', 'title': 'BERT'}]
+                               'text': 'BERT was trained for 1M steps.', 'title': 'BERT'},
+                              {'id': 's0', 'document_id': 'trans', 'page': 7,
+                               'text': 'We trained on one machine with 8 NVIDIA P100 GPUs.',
+                               'title': 'Attention Is All You Need'}]
         miss = run._claim_field_coverage_miss('BERT 未报告训练设备。')
-        self.assertEqual(miss and miss[1], 'hardware')
-        # 字段证据已在池里 → 不算漏查
+        self.assertEqual(miss, ('bert', 'hardware'))
+        # 检索式已带 hardware → 模型是查过之后才断言，不拦
+        run.state.queries = ['BERT training hardware TPU']
+        self.assertIsNone(run._claim_field_coverage_miss('BERT 未报告训练设备。'))
+        # 该篇的字段证据已在池里 → 不算漏查
+        run.state.queries = []
         run.state.evidence.append({'id': 's2', 'document_id': 'bert', 'page': 13,
                                    'text': 'Training of BERTBASE was performed on 4 Cloud TPUs.',
                                    'title': 'BERT'})
