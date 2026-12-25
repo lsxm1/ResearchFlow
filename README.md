@@ -1,7 +1,7 @@
 # ResearchFlow · 科研证据工作台
 
 **在线演示**：<https://researchflow-reader.app.workbuddy.host/?sharecode=EJABCGDLWS>
-（预置 22 篇 Transformer 领域论文，可直接检索、对比、看图谱；无需注册）
+（预置 23 篇文献：22 篇 Transformer 领域论文 + 541 页教材《Understanding Deep Learning》，可直接检索、对比、看图谱；无需注册）
 
 **源码仓库**：<https://github.com/lsxm1/ResearchFlow>
 （公开仓库，含省赛到国赛的完整提交历史；`main` 为当前开发线，运行方式见下文「快速开始」）
