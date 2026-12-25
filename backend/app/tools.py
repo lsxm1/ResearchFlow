@@ -67,35 +67,6 @@ def _cell_parts(cell):
     return parts
 
 
-def _atom_parts(cell, limit=260):
-    """给裁判池用的字符串形式：顶层 quote 与 excerpts 的 display/quote 都拼进去。
-
-    归属校验（attribution_conflict）在 pool 上按分句找数字重新绑定变体/指标。
-    如果 pool 只有顶层 quote，复合字段（训练步数在 excerpts.display 里、原文句在
-    excerpts.quote 里）根本进不了池——数字"不在引用原文中"，正确答案反被拒绝；
-    而如果池里不带 display，数字与变体也不在同一分句里，归属对不上。
-    """
-    atoms = []
-    quote = (cell.get('quote') or '').strip()
-    if quote:
-        atoms.append(quote)
-    for item in (cell.get('excerpts') or []):
-        if not isinstance(item, dict):
-            continue
-        for key in ('display', 'quote'):
-            value = (item.get(key) or '').strip()
-            if value:
-                atoms.append(value)
-    out = []
-    seen = set()
-    for atom in atoms:
-        if atom[:60] in seen:
-            continue
-        seen.add(atom[:60])
-        out.append(atom[:limit])
-    return out
-
-
 def _clean_ids(value, fallback):
     """模型常把 document_ids 传成 None / '' / [] / 半截字符串，统一按缺省处理。
 
@@ -435,19 +406,7 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
                'section': e.get('section'), 'text': e.get('text') or e.get('quote') or '',
                'kind': 'comparison_table', 'source': 'comparison'}
               for e in evidence.values()] if isinstance(evidence, dict) else list(evidence or [])
-        # 复合字段（如训练步数/耗时）的数字在 excerpts 的 display/quote 里，不在顶层 quote。
-        # 把与每个对比格子相关的证据文本都并进该证据的 text，供裁判做数字与归属核验；
-        # 原文定位用的 page/bbox 不在这里改，仍由 comparison.sources 完整保留。
-        cell_doc = {}
-        for row in cells:
-            for cell in row['cells']:
-                cell_doc.setdefault(cell['document_id'], []).extend(_atom_parts(cell))
-        for e in ev:
-            doc_id = e.get('document_id')
-            if doc_id and doc_id in cell_doc:
-                extra = [part for part in cell_doc[doc_id] if part not in (e.get('text') or '')]
-                if extra:
-                    e['text'] = (e.get('text') or '') + '\n' + '\n'.join(extra)
+        # 每条引句只对应自己的页码和定位框。跨字段信息由 key_facts 单独传递。
         # 结构化产物单独带回，供任务出口使用：前端的分项对比表、单元格高亮、
         # 报告下载都依赖 papers/rows/findings 和带坐标的证据。
         # 证据按 id 原样保留（含 title/file_url/bbox/table），不在这里压缩——

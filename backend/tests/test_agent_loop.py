@@ -371,6 +371,20 @@ class AttributionTest(unittest.TestCase):
         self.assertNotIn('1', numbers_in('ALBERT uses 12 layers (Table 1, page 5).'))
         self.assertIn('1000000', numbers_in('trained for 1,000,000 steps.'))
 
+    def test_section_number_without_di_is_not_fact_number(self):
+        """第五轮复审 P1："第 7 页 5.2 节"里的 5.2 是节号，不是实验数值。
+
+        Transformer v7 第 7 页确有 5.2 Hardware and Schedule，旧实现只认"第 5.2 节"，
+        于是 "（5.2 节）" 被当成需要证明的数字，三份正确草稿都被打回。
+        普通小数（"用时 5.2 小时"）仍必须参与核验。
+        """
+        from app.loop import numbers_in
+        for phrase in ('第 7 页 5.2 节', '第 7 页（5.2 节）', '第 7 页，第 5.2 节'):
+            self.assertEqual(numbers_in(phrase + '，训练了 3.5 天。'), {'3.5'}, phrase)
+        self.assertIn('5.2', numbers_in('实际用时 5.2 小时。'))
+        # Unicode 科学计数法 10−9（U+2212）是一个指数，不能拆出 9 当成实验数值
+        self.assertNotIn('9', numbers_in('Optimizer: ϵ = 10−9, β2 = 0.98.'))
+
     def test_comparison_answer_with_lowercase_after_period_is_not_flagged(self):
         """答案 "…(16 TPU chips total). schedule — …" 的 ". s" 不能被当成 steps 的 s。"""
         pool = ('We train with batch size of 256 sequences (256 sequences * 512 tokens = 128,000 '
@@ -411,6 +425,47 @@ class CompareToolTest(unittest.TestCase):
         for field in ('训练硬件', 'GPU/TPU 型号与数量', 'training time', 'model size'):
             result = tools['compare_papers']['run']({'document_ids': ['a', 'b'], 'fields': [field]})
             self.assertNotIn('不支持的对比字段', result.get('degraded') or '', f'{field} 应被映射到已有字段')
+
+    def test_evidence_quotes_stay_on_their_own_page(self):
+        """第五轮复审 P0：不同页的证据不能被拼进同一条引文。
+
+        旧实现按文档把同一篇所有格子的文字并进每条 evidence.text，
+        于是标着"第 3 页"的引文里出现了第 13 页的 TPU 数量——点"看原文"跳过去对不上，
+        只给裁判第 3 页证据也能"核验"第 13 页的硬件事实。跨字段信息由 key_facts 单独传。
+        """
+        from unittest.mock import patch
+
+        from app.db import connect, init_db
+        init_db()
+        with connect() as con:
+            for doc in ('p1', 'p2'):
+                con.execute('INSERT OR REPLACE INTO documents(id,filename,sha256,title,status,page_count,archived) '
+                            "VALUES (?,?,?,?,'ready',20,0)", (doc, doc + '.pdf', doc, 'Paper ' + doc))
+        cells = [
+            {'key': 'parameters', 'cells': [
+                {'document_id': 'p1', 'quote': 'BERTBASE (L=12, H=768, A=12, Total Parameters=110M).',
+                 'excerpts': [{'display': '110M',
+                               'quote': 'BERTBASE (L=12, H=768, A=12, Total Parameters=110M).'}]}]},
+            {'key': 'hardware', 'cells': [
+                {'document_id': 'p1', 'quote': 'Training of BERTBASE was performed on 4 Cloud TPUs.',
+                 'excerpts': [{'display': '4 Cloud TPUs',
+                               'quote': 'Training of BERTBASE was performed on 4 Cloud TPUs.'}]}]},
+        ]
+        evidence = {
+            'p1:3': {'id': 'p1:3', 'document_id': 'p1', 'page': 3, 'section': '3',
+                     'text': 'BERTBASE (L=12, H=768, A=12, Total Parameters=110M).'},
+            'p1:13': {'id': 'p1:13', 'document_id': 'p1', 'page': 13, 'section': '4',
+                      'text': 'Training of BERTBASE was performed on 4 Cloud TPUs.'},
+        }
+        tools = make_tools(['p1', 'p2'], question='compare')
+        with patch('app.tools.find_cells', return_value=(cells, evidence)):
+            result = tools['compare_papers']['run']({'document_ids': ['p1', 'p2'],
+                                                     'fields': ['parameters', 'hardware']})
+        by_id = {e['id']: e['text'] for e in result['evidence']}
+        self.assertIn('110M', by_id['p1:3'])
+        self.assertNotIn('Cloud TPUs', by_id['p1:3'])
+        self.assertNotIn('110M', by_id['p1:13'])
+        self.assertIn('Cloud TPUs', by_id['p1:13'])
 
 
 class ArxivFetchTest(unittest.TestCase):

@@ -233,6 +233,60 @@ def _answer_mentions(answer: str, token: str) -> bool:
     return False
 
 
+_STEP_VALUES = (
+    ('100000', ('100000', '10万', '十万', '100k', '0.1m')),
+    ('300000', ('300000', '30万', '三十万', '300k', '0.3m')),
+    ('1000000', ('1000000', '100万', '一百万', '1m', '1 million', '百万')),
+)
+
+# 标签 → 该标签下出现就属于错配的步数（第五轮复审反例："base 30 万步、big 10 万步"）
+_STEP_LABEL_WRONG = (
+    (r'(?<![a-z-])base\b', '300000'),
+    (r'(?<![a-z-])big\b', '100000'),
+)
+
+
+def _step_numbers(segment: str) -> set:
+    """片段里出现的训练步数（规范成 100000 / 300000 / 1000000）。"""
+    text = re.sub(r'(\d)\s*万', r'\1万', (segment or '').lower().replace(',', '').replace('，', ''))
+    hits = set()
+    for canon, forms in _STEP_VALUES:
+        for form in forms:
+            if form.isdigit():
+                if re.search(rf'(?<![\d.]){form}(?![\d.])', text):
+                    hits.add(canon)
+                    break
+            elif form in text:
+                hits.add(canon)
+                break
+    return hits
+
+
+def _steps_pair_conflict(answer: str) -> str:
+    """答案是否把 Transformer base/big 的步数明确配反（第五轮复审 P2 反例）。
+
+    只在"标签后紧跟的同一分句里只有一个步数、且正好是错的"时判冲突：
+    - "base 30 万步、big 10 万步" → 冲突；
+    - "base 10 万步、big 30 万步" → 不冲突；
+    - "base and big models for 100,000 and 300,000 steps"（一句里两个数）→ 不判，避免误杀；
+    - "bert-base" 里的 base 不算标签（防止把 BERT-base 的参数量当步数比对）。
+    """
+    text = (answer or '').lower().replace(',', '').replace('，', '')
+    for label_re, wrong in _STEP_LABEL_WRONG:
+        for m in re.finditer(label_re, text):
+            tail = text[m.end():m.end() + 60]
+            tail = re.split(r'[.;；。\n、,，:：]|'
+                            r'\b(?:big|base|bert|large|small|transformer|while|whereas)\b', tail)[0]
+            # "…for base and 300,000 steps (3.5 days) for big models"：并列结构里数值属于后面的标签，
+            # 不是 base 的；标签后面紧跟 and/和/与/及 时跳过，避免误杀（验收实测撞到）。
+            if re.match(r'\s*(?:and|&|和|与|及)(?:\s|$)', tail):
+                continue
+            nums = _step_numbers(tail)
+            if len(nums) == 1 and wrong in nums:
+                return f'{m.group(0)} 后紧跟 {sorted(nums)[0]}'
+    return ''
+
+
 def case_comparison(report, client, with_model):
     """3.3 多篇对比：逐字段成表，缺项写"未找到"而不是编。
 
@@ -285,15 +339,18 @@ def case_comparison(report, client, with_model):
     missing_facts = [name for name, forms in facts.items()
                      if not _answer_mentions(answer, forms)]
     has_refs = bool(claims) and any(c.get('sources') for c in claims)
+    swapped = _steps_pair_conflict(answer)
     detail = (f"mode={result.get('mode')}, 对比行 {len(rows)}, 表格含 BERT 1,000,000={table_ok}, "
               f"表格含 BERT TPU={table_hw_ok}, 答案 claims={len(claims)}, "
               f"答案缺关键事实={missing_facts or '无'}, "
-              f"否定表述={negative or '无'}, 带引用={has_refs}")
+              f"否定表述={negative or '无'}, 步数错配={swapped or '无'}, 带引用={has_refs}")
     ok = (task['status'] == 'completed' and bool(claims) and len(rows) >= 2
-          and table_ok and table_hw_ok and not missing_facts and not negative and has_refs)
+          and table_ok and table_hw_ok and not missing_facts and not negative and has_refs
+          and not swapped)
     report.add('3.3 多篇跨文献对比',
                '正常作答且 claims 非空；表格含 BERT 步数 1,000,000 与 TPU；答案正向写出 '
-               '10万/30万/100万步、P100、TPU 并带引用；无"未报告/未给出"类否定表述',
+               '10万/30万/100万步、P100、TPU 并带引用；无"未报告/未给出"类否定表述；'
+               'base/big 步数不得配反（标签-数值配对）',
                detail, ok)
 
 

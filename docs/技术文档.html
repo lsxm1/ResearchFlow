@@ -123,7 +123,7 @@ figcaption em { font-style: normal; }
 <li><strong>AI 辅助</strong>：Claude / Codex 参与代码实现与重构；豆包（Doubao）作为独立评审对项目做了三轮外部评价，其中指出的"numpy 未写入依赖""document_id 静默兜底""公开仓库停在旧版本"等问题经核实后均已修复。</li>
 <li><strong>样本数据</strong>：使用 arXiv 公开论文，来源与许可见 <code>THIRD_PARTY.md</code>。</li>
 </ul>
-<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（338 项回归、12/12 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
+<p><strong>关于 AI 辅助的说明</strong>：官方要求"保留真实 Git 历史，不补造开发记录"。本文档中所有实测数字（340 项回归、12/12 用例、ρ=0.543 等）均由仓库内脚本可复现，不接受无出处的估计值。</p>
 <hr>
 <h2 id="_2">二、需求分析</h2>
 <h3 id="21">2.1 官方六大功能模块与我们对应实现</h3>
@@ -159,7 +159,7 @@ figcaption em { font-style: normal; }
 <tr>
 <td>五、图谱挖掘与综述生成</td>
 <td>20 篇引用拓扑可视化；图论算法挖基石与边缘；领域简述；Future Work 去重 + 时间线排除</td>
-<td>全部实现；22 篇实测 20 节点 69 边</td>
+<td>全部实现；23 篇全库 21 节点 69 边（22 篇历史样本 20 节点）</td>
 </tr>
 <tr>
 <td>六、写作辅助与可视化</td>
@@ -248,8 +248,8 @@ figcaption em { font-style: normal; }
 </tr>
 <tr>
 <td>3.3 多篇跨文献对比</td>
-<td>结构化对比表 ≥2 行</td>
-<td>3 篇 × 多字段对比表</td>
+<td>正常作答且 claims 非空；表格含 BERT 1,000,000 与 TPU；答案正向写出 10/30/100 万步、P100、TPU 并带引用；无否定表述；base/big 步数不配反</td>
+<td>mode=agent、对比行 4；表格含 BERT 1,000,000 与 TPU；claims=1，关键事实齐、带引用</td>
 <td>PASS</td>
 </tr>
 </tbody>
@@ -367,7 +367,7 @@ figcaption em { font-style: normal; }
 <li>代码属于可信部分，负责执行工具、检索原文、核验结论、决定是否输出。</li>
 </ul>
 <p>这条界线决定了模块划分：<code>loop.py</code> 里没有任何"判断答案对不对"的逻辑，那是 <code>guardrails.py</code> 的事；<code>guardrails.py</code> 里没有任何"下一步做什么"的逻辑，那是模型的事。两者通过结构化的证据对象通信。</p>
-<p><strong>这样做的好处</strong>：可以单独测裁判。当前 338 项回归里有一半是"给定证据和结论，裁判应该放行/拦截"的用例，不依赖模型，跑一次约 15 秒。</p>
+<p><strong>这样做的好处</strong>：可以单独测裁判。当前 340 项回归里有一半是"给定证据和结论，裁判应该放行/拦截"的用例，不依赖模型，跑一次约 15 秒。</p>
 <h3 id="34">3.4 关键数据结构</h3>
 <p>四个核心结构（详见 <code>docs/契约.md</code>）：</p>
 <table>
@@ -765,7 +765,7 @@ HEAD 与每条规则的原因。</p>
 </blockquote>
 <p>理由见第 7.1 节的实验：PageRank 与入度的外部效度接近（ρ 0.543 vs 0.557），而介数明显偏弱（0.388）。所以"基石"用前两者互证，介数只用于识别 <code>bridge</code> 角色（图结构角色，不是重要性排名）。</p>
 <p>规模小时（<code>MIN_FOR_PATH</code> 以下）不计算介数与接近度——20 个节点的小图上，介数极度依赖某条具体边是否存在。</p>
-<figure><img alt="图 5 引用图谱与核心文献筛选" src="C5_图谱节点详情.png"><figcaption><em>图 5　20 节点图谱与基石表：基石行带虚线外圈，表内同时给出 PageRank、被引、介数与判据，点节点可看理由。</em></figcaption></figure>
+<figure><img alt="图 5 引用图谱与核心文献筛选" src="C5_图谱节点详情.png"><figcaption><em>图 5　引用图谱与基石表（截图取自 22 篇历史样本、20 节点、不含 541 页教材时的界面；23 篇全库为 21 节点）：基石行带虚线外圈，表内同时给出 PageRank、被引、介数与判据，点节点可看理由。</em></figcaption></figure>
 <h4 id="532-future-work">5.3.2 Future Work 去重与"是否已解决"</h4>
 <p><strong>要求</strong>：自动提炼去重的 Future Work 创见，结合时间线排除已被后续论文解决的旧 idea。</p>
 <p>实现分四态：</p>
@@ -842,7 +842,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <hr>
 <h2 id="_5">六、测试与部署</h2>
 <h3 id="61">6.1 测试策略</h3>
-<p><strong>338 项回归，约 15 秒跑完。</strong> 组织原则：</p>
+<p><strong>340 项回归，约 15 秒跑完。</strong> 组织原则：</p>
 <table>
 <thead>
 <tr>
@@ -943,7 +943,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>CI</td>
-<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 338 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
+<td><code>.github/workflows/ci.yml</code> 三个 job：<code>backend</code>（ruff + 340 项单测，Python 3.12）、<code>frontend</code>（<code>tsc -b &amp;&amp; vite build</code>）、<code>docker</code>（<code>docker build</code> 后起容器跑 <code>scripts/docker_smoke.py</code>：首页 200、<code>/api/health</code> ok、OCR 可用、提示词 19 条、工具 8 个）</td>
 </tr>
 <tr>
 <td>容器</td>
@@ -951,7 +951,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>干净环境验证</td>
-<td>按 lock 重建 venv，338 项全过，与开发环境结果一致</td>
+<td>按 lock 重建 venv，340 项全过，与开发环境结果一致</td>
 </tr>
 <tr>
 <td>一键验收</td>
@@ -978,7 +978,7 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td>后端回归</td>
-<td>338 项 / 约 15 秒</td>
+<td>340 项 / 约 15 秒</td>
 </tr>
 <tr>
 <td>前端构建</td>
@@ -1027,6 +1027,8 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <p>按 <code>block_id</code> 恒等映射对齐，避免了"两侧长度不同导致百分比相同但段落不同"的错误。</p>
 <p><strong>（5）图注与图块按版式约束配对并互跳</strong></p>
 <p>不依赖模型，用同页、上下间隙、水平交叠三条版式约束把图与图注连起来，双向跳转；找不到合格图注就不配，不拿一张相近的图硬凑。</p>
+<p><strong>（6）一条引文只到它自己的页</strong></p>
+<p>跨文献对比的证据逐格保留原始 <code>text / page / bbox</code>，第 3 页的参数句不会并进第 13 页的硬件引文（早期按文档汇总各格文字，标"第 3 页"的引文里出现第 13 页的 TPU 数量，第五轮复审揪出并修掉）；跨字段信息走独立的 <code>key_facts</code>。</p>
 <h3 id="73">7.3 关于创新程度的说明</h3>
 <p>需要如实说明：<strong>本项目的技术内核是高质量的系统工程与组合式创新，不是算法原创。</strong></p>
 <p>PageRank、介数中心性、BM25、RRF、SVD 都是成熟方法；本项目的工作在于<strong>把它们组合成一个可核验的系统</strong>，并针对科研场景的具体失败模式（跨文献借数字、版本噪声、未报告与未检索到的混淆）设计了对应的机制。</p>
@@ -1036,9 +1038,9 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 <h3 id="81">8.1 已完成</h3>
 <ul>
 <li>六大功能模块全覆盖，官方测试用例 12/12 通过（0 SKIP）</li>
-<li>338 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
+<li>340 项回归、ruff 全绿、干净环境可复现；CI 三个 job（后端 / 前端 / Docker 构建+冒烟）全绿</li>
 <li>在线演示可用，Agent 模式端到端跑通；Docker 镜像在 CI 内实际构建并起容器通过冒烟</li>
-<li>图谱在 22 篇规模下成型：20 节点、69 边、5 基石 + 2 桥接</li>
+<li>图谱在 22 篇历史样本（不含 541 页教材）上成型：20 节点、69 边；加入教材后 23 篇全库为 21 节点、69 边、5 基石 + 2 桥接</li>
 <li>四份可复核的实验：图谱指标外部效度（ρ 0.557/0.543/0.388）、Agent 价值对照（公平化重跑：基线 12/12 vs Agent 12/12，步数 1 vs 2.1、耗时 1.7s vs 5.0s）、
   定位成本（12 题需逐页确认 76 页 vs 系统 1 个锚点页）、表格检索三处修复前后的对照</li>
 <li>并发写库偶发已根治（<code>connect()</code> 层 RLock，失败用例 60/60 通过）</li>
@@ -1072,13 +1074,13 @@ CLIP 综述 VirTex 的引用句当成 CLIP 自己的成果），以及把 T5 的
 </tr>
 <tr>
 <td><strong>复杂任务 Agent 对照（8 题）</strong></td>
-<td>Agent 7/8 vs 基线 6/8（多文献、错误前提、拒答、多步补搜）；代价 3.9 倍步数 / 约 8 倍耗时；唯一输的 U2 是拒答句带换算数字被裁判打回</td>
-<td>见 <code>docs/实验_复杂任务Agent对照.md</code></td>
+<td>固定流程 6/8、Agent 7/8（多文献、错误前提、拒答、多步补搜）；平均 1.0 步 / 1.2 s → 3.5 步 / 5.6 s（约 4.5 倍耗时）；两组均未过 T5 最大模型训练步数题（S1），基线另错 ALBERT 表格题（S2），Agent 答对 S2</td>
+<td>见 <code>docs/实验_复杂任务Agent对照.md</code>；样本小，只反映该组任务</td>
 </tr>
 <tr>
-<td><strong>Future Work 真实正例只有 1 条站得住</strong></td>
-<td>词面判据 3 条 solved 逐条质询模型后仅 1 条（Longformer→Fastformer）高置信度成立，2 条为假阳性</td>
-<td>见 <code>docs/FutureWork_真实正例.md</code>；不降门槛凑数</td>
+<td><strong>Future Work 全库 0 solved / 40 unchecked</strong></td>
+<td>词面判据 3 条候选（含 Longformer→Fastformer）逐条质询模型后全部被高置信度否决，保留 <code>model_rejected</code> 与否决理由；机制由受控用例验证（2019 提出句 + 2020 后继成果句 → solved）</td>
+<td>见 <code>docs/FutureWork_真实正例.md</code>（含改判记录）；不降门槛凑正例；1 solved / 39 unchecked 为 12-24 稍早历史快照</td>
 </tr>
 <tr>
 <td><strong>单跳事实题上 Agent 命中率与固定流程持平</strong></td>
