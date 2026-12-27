@@ -61,6 +61,6 @@ cb42af1 的后端回归共 343 项，337 项通过、6 项跳过。场景自测�
 
 ## 作者与来源
 
-2026 第九届传智杯 AI 大模型创新应用挑战赛，西安交通大学研究生组，李旭个人参赛。国赛版在本人省赛作品上继续开发。李旭负责需求、架构、实验与验收。Claude、Codex 辅助编程和重构，豆包辅助评审，Codex 参与文稿整理。省赛版本保存在 [backup-provincial-2026-11-16](https://github.com/lsxm1/ResearchFlow/tree/backup-provincial-2026-11-16)。
+2026 第九届传智杯 AI 大模型创新应用挑战赛，西安交通大学研究生组，李旭个人参赛。国赛版在本人省赛作品上继续开发。李旭负责需求、架构、实验与验收。GPT 系列工具和 DeepSeek 辅助编程与重构，AI 工具还参与评审和文稿整理。省赛版本保存在 [backup-provincial-2026-11-16](https://github.com/lsxm1/ResearchFlow/tree/backup-provincial-2026-11-16)。
 
 代码许可见 [LICENSE](LICENSE)，论文、教材、模型和依赖来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
