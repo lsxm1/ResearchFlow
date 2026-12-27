@@ -1,7 +1,7 @@
 """用 Edge 无头 + CDP 验证「Future Work 去重与已解决判定」。
 
 要验的四件事，每件都对应一个会静默出错的地方：
-1. 面板上的数字来自接口，不是前端自己算的（对账逐项比对）；
+1. 面板上的数字来自接口，不是前端自己算的（核对逐项比对）；
 2. 去重在真实文献上真的发生了（同一篇 v1/v7 说同一件事，只能出一条）；
 3. 每条"已解决"都挂着成果句与页码，没有证据的宁可写"无法判定"；
 4. 判不了的条目必须留在面板上，不能被过滤掉。
@@ -36,7 +36,7 @@ SCOPE = ['932d5277d7754835be457434e294b7f9', 'testtrans', 'b70265c8c7f447f4b13c3
 
 
 def page_scope():
-    """页面未勾选文献时默认对全库建图；脚本若写死这 4 篇，对账必然对不上界面。"""
+    """页面未勾选文献时默认对全库建图；脚本若写死这 4 篇，核对必然对不上界面。"""
     with urllib.request.urlopen(f'{BASE}/api/documents', timeout=30) as response:
         docs = json.load(response)
     return [d['id'] for d in docs if d.get('status') == 'ready' and not d.get('archived')]
