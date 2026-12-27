@@ -57,10 +57,10 @@ python -m unittest discover -s backend/tests -p "test_*.py"
 ruff check backend scripts
 ~~~
 
-cb42af1 的后端回归共 343 项，337 项通过、6 项跳过。场景自测需要先准备样本和模型，步骤见[项目自测记录](docs/官方用例回归报告.md)。[提示词审计](docs/Prompt审计记录.md)列出 9 处调用与 20 条决策规则。
+cb42af1 的后端回归共 343 项，337 项通过、6 项跳过。场景自测需要先准备样本和模型，步骤见[项目自测记录](docs/场景用例回归报告.md)。[提示词审计](docs/Prompt审计记录.md)列出 9 处调用与 20 条决策规则。
 
 ## 作者与来源
 
-2026 第九届传智杯 AI 大模型创新应用挑战赛，西安交通大学研究生组，李旭个人参赛。国赛版在本人省赛作品上继续开发。李旭负责需求、架构、实验与验收。GPT 系列工具和 DeepSeek 辅助编程与重构，AI 工具还参与评审和文稿整理。省赛版本保存在 [backup-provincial-2026-11-16](https://github.com/lsxm1/ResearchFlow/tree/backup-provincial-2026-11-16)。
+2026 第九届传智杯 AI 大模型创新应用挑战赛，西安交通大学研究生组，李旭个人参赛。国赛版在本人省赛作品上继续开发。李旭负责需求、架构、实验与验收。GPT 系列工具和 DeepSeek 辅助编程与重构，AI 工具还参与了方案复核和文稿整理。省赛版本保存在 [backup-provincial-2026-11-16](https://github.com/lsxm1/ResearchFlow/tree/backup-provincial-2026-11-16)。
 
 代码许可见 [LICENSE](LICENSE)，论文、教材、模型和依赖来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。

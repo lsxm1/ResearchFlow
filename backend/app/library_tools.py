@@ -324,7 +324,7 @@ def citation_graph(doc_ids):
     records = [paper_and_pages(doc_id) for doc_id in dict.fromkeys(doc_ids)]
     # 节点 = 一篇论文，不是一次上传。同一 arXiv 编号的 v1/v7 必须合成一个节点：
     # 不合并的话它们各分走一半 PageRank，"核心文献"排名就被版本切碎了 —— 这正是
-    # 官方在技术方案里点名的 v1 vs v7 语义去重，只不过发生在图上而不是正文上。
+    # 这与 v1/v7 版本语义去重对应，只是发生在引用图上而不是正文上。
     groups = {}
     for paper, pages in records:
         key = (paper['arxiv_id'] or '').strip().lower() or paper['id']

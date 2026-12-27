@@ -1,7 +1,7 @@
 """长文档压力测试：合成 N 页 PDF，跑完整解析，记录耗时与内存峰值。
 
 为什么要合成而不是抓 `Understanding Deep Learning`：
-1. 官方那份 541 页要联网下载几十 MB，评审环境不一定拿得到；
+1. 那份 541 页教材要联网下载几十 MB，离线环境不一定拿得到；
 2. 更重要的是可控——页数、每页字数、是否走 OCR 都能指定，
    "541 页要多久、内存涨到多少"才有可复现的数字，而不是"跑过一次感觉还行"。
 
@@ -104,7 +104,7 @@ def rss_mb(handle) -> float:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='长文档解析压力测试')
-    parser.add_argument('--pages', type=int, default=541, help='页数，默认 541（对齐官方长文档用例）')
+    parser.add_argument('--pages', type=int, default=541, help='页数，默认 541（对齐长文档用例）')
     parser.add_argument('--ocr', action='store_true', help='每页只放图片，强制走 OCR')
     parser.add_argument('--keep', action='store_true',
                         help='跑完把合成文档留在库里。默认删除——它在引用图谱里是一个孤立节点，'

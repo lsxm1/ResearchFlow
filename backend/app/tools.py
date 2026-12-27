@@ -1,7 +1,7 @@
 """把现有能力包成模型可选的工具。
 
 每个工具三件套：`when`（什么时候该用）、`args`（参数说明）、`run`（执行）。
-`when` 是给模型看的，不是给自己看的——它决定了模型会不会在正确的时机选这个工具。
+`when` 面向模型而非界面调用方——它决定了模型会不会在正确的时机选这个工具。
 
 返回值约定：`{'evidence': [...], 'degraded': '可选，失败降级说明'}`
 evidence 每条至少含 page / text / section，能定位到原文。
@@ -32,7 +32,7 @@ def _row_to_evidence(row, score=None):
 def _cell_parts(cell):
     """把一格对比结果压成给模型读的短语。
 
-    外部评审抓到的 P0：训练步数/耗时这类复合字段的结果只在 ``excerpts`` 里
+    已复现的 P0 问题：训练步数/耗时这类复合字段的结果只在 ``excerpts`` 里
     （每项一个子字段 + ``display`` 值 + ``quote`` 原文），顶层 ``quote`` 是空的。
     旧摘要只读 ``cell['quote']``，于是 BERT 明明有 "1,000,000 steps" 却被写成
     "未找到"，模型照着摘要回答"原文未报告"。三层都要读：
@@ -148,7 +148,7 @@ def _canonical_field(name: str) -> str:
 
 
 def catalog() -> list[dict]:
-    """工具清单（名称、用途、参数），给界面与答辩展示用。
+    """工具清单（名称、用途、参数），供界面展示。
 
     刻意从 `make_tools` 里生成而不是另维护一份：两边各写一遍的时候，
     加了工具忘了改清单，界面上就会写着"6 个工具"而实际能调 7 个。
@@ -498,8 +498,8 @@ def make_tools(document_ids: list[str], arxiv_search=None, arxiv_fetch=None, que
     def make_diagram(args):
         """把库内引用关系画成 TikZ / Graphviz / Mermaid 脚本。
 
-        官方 d 组原话是「生成 TikZ / Graphviz / Mermaid / Matplotlib 拓扑图脚本」。
-        和"再输出一种字符串"不同，这里的数据来自真实引用边：节点权重用 PageRank，
+        输出 TikZ / Graphviz / Mermaid / Matplotlib 拓扑图脚本。
+        与单纯"再输出一种字符串"不同，这里的数据来自真实引用边：节点权重用 PageRank，
         所以"哪个放中间"是算出来的，不是排版随手排的。用户拿到的是能直接贴进论文的脚本。
         """
         from . import diagrams, library_tools

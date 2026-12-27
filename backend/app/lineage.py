@@ -273,8 +273,7 @@ def author_year_contexts(document_id, probe, limit=4):
 def citation_weight(document_id, title):
     """这条引用有多少含金量：实质引用 / 顺带提及 / 只列在参考文献表里。
 
-    官方赛题模块四要求"具备引用含金量筛选机制，自动剔除应付式引用"。
-    判据全部落在原文上，可核对：
+    引用含金量筛选机制用于剔除应付式引用，判据全部落在原文上，可核对：
     - 正文从未引用该编号 → listed_only（最典型的应付式）；
     - 正文引用但同句并列 3 篇以上、且无对比/承袭/数据语境 → passing；
     - 其余 → substantive。
@@ -358,7 +357,7 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
         successor = {**item, 'cites_target': hit.get('cited'),
                      'quote': hit.get('quote', ''), 'page': hit.get('page'),
                      'why': hit.get('why', '')}
-        # 引用了 ≠ 认真引用了。官方模块四要求剔除应付式引用，这里给每条边算含金量。
+        # 引用了 ≠ 认真引用了。为剔除应付式引用，这里给每条边算含金量。
         if hit.get('cited'):
             successor['citation'] = citation_weight(item['document_id'], target['title'])
         # 命中的参考文献原文也要成为证据，否则前端"点原文"没有落脚点，
@@ -386,7 +385,7 @@ def build(document_id, other_ids=None, topic=None, arxiv_search=None, limit=4):
     elif not topic:
         note = '未提供 topic，因此没有检索库外候选；如需追到库外论文，先用 search_arxiv。'
 
-    # 官方模块五还要求"结合时间线自动排除已被后续论文解决的旧 idea"。判定本身放在
+    # "结合时间线自动排除已被后续论文解决的旧 idea"的判定放在
     # future_work 里（引用图谱面板用的是同一套），这里只把结论贴到对应的开放问题上。
     # 函数内导入：future_work 依赖本模块的 open_problems，模块级互相导入会成环。
     from . import future_work

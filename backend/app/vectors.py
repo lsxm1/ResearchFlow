@@ -1,7 +1,6 @@
 """稠密检索通道（Dense），与 retrieval.py 的 BM25（Sparse）组成混合检索。
 
-官方评分标准在「抗幻觉 RAG 与源头溯源 8%」里的第一句就是
-「混合检索（Dense/Sparse）策略是否合理」。
+目标是在保证可复现的前提下，让 BM25（Sparse）与稠密向量（Dense）两路都真正参与排名融合。
 
 两个后端，同一套接口（`index()` / `embed()` / `search()`）：
 
@@ -9,11 +8,11 @@
    见 `semantic.py`。模型 34MB 量化版放 `data/models/`，`scripts/fetch_embedding.py` 下载。
    同一文档集合第一次算完把向量落盘（`data/embeddings/*.npz`，键是文本摘要），之后直接载入。
 2. **LSA 回退**：TF-IDF + 截断 SVD 到 128 维。模型、onnxruntime/tokenizers 任一缺失时
-   自动走这条（CI、离线评审机、未下载模型的 Docker 镜像都走它）。功能不降级、结果可复现，
+   自动走这条（CI、离线环境、未下载模型的 Docker 镜像都会走它）。功能不降级、结果可复现，
    只是召回弱于神经 embedding——这一点如实标注，不冒充。
 
-为什么保留 LSA 而不是删掉：`sentence-transformers` 在离线评审机上是装不上的，
-而"评审核验时跑不起来"是零分。有模型用模型，没模型也有可运行的稠密通道。
+为什么保留 LSA 而不是删掉：`sentence-transformers` 在离线环境里未必可用；
+有模型用模型，没模型时也有可运行的稠密通道。
 
 为什么 BM25 不够（实测）：
 - 问 "用了什么显卡" 搜不到 "8 NVIDIA P100 GPUs"；

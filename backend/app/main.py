@@ -158,9 +158,8 @@ async def upload(file: UploadFile = File(...)):
 def tool_catalog():
     """Function Calling 工具链清单。
 
-    官方评分把「Function Calling 与工具集成」单列 6%。这一项没有可展示的东西时，
-    评委只能看到零散的调用日志；这里把"它能调哪些工具、每个工具干什么、
-    哪些是外部 API"列成数据，配合任务轨迹里的实际调用才说明问题。
+    如果只有零散的调用日志，工具集成难以核对。这里把"它能调哪些工具、每个工具干什么、
+    哪些是外部 API"列成数据，配合任务轨迹里的实际调用即可说明问题。
     """
     return {'tools': tools.catalog()}
 
@@ -169,8 +168,8 @@ def tool_catalog():
 def prompt_catalog():
     """决策提示词的规则清单与版本史。
 
-    官方答辩要求提交「Prompt 审计记录」。这里把每条规则的存在原因和加入阶段
-    直接暴露成数据，评委可以自己看，不必信我们的转述。
+    Prompt 审计记录需要可独立核对。这里把每条规则的存在原因和加入阶段直接暴露成数据，
+    可直接查看，不必依赖转述。
     """
     return prompts.catalog()
 
@@ -199,7 +198,7 @@ def document_reproducibility(doc_id: str, network: int = 1):
     """这篇论文的代码能不能复现。
 
     ``network=0`` 只做文本侧判断（有没有链接、有没有"代码可获取"的声明），
-    不访问 GitHub —— 答辩断网时界面仍然能给出一半结论，并明确标出"未联网核验"，
+    不访问 GitHub —— 断网时界面仍然能给出一半结论，并明确标出"未联网核验"，
     而不是整块变成空白。
     """
     get_document(doc_id)
@@ -287,7 +286,7 @@ def pdf_file(doc_id: str):
 def page_region(doc_id: str, page: int, bbox: str, dpi: int = 150):
     """裁取页面的一块区域，返回 PNG。
 
-    官方评分细则要求能解析「公式、表格、图表」。这三类在 PDF 里是版式对象，
+    解析需覆盖「公式、表格、图表」三类版式对象，
     只给文字等于没给：公式会变成一串错位符号，图只剩一行 caption。
     结构解析已经给每个块记了 bbox，这里按 bbox 直接裁图，前端可以原位显示。
 
@@ -440,9 +439,8 @@ def task_detail(task_id: str):
 async def task_events(task_id: str, request: Request):
     """SSE：任务执行过程中的 step 与模型 token 增量。
 
-    官方 e 组要求「Token 级流式输出、Agent 思考过程可视化」，4.1 的工程质量
-    核心考察点写了「高并发流式渲染」。此前前端只能轮询 /api/tasks/{id}，
-    一个任务 5-8 秒里界面是静止的，评委看不到"它在想"。
+    以事件流支持 Token 级流式输出与 Agent 思考过程可视化。此前前端只能轮询 /api/tasks/{id}，
+    一个任务 5–8 秒里界面是静止的，看不出执行进展。
 
     事件来自进程内环形缓冲（stream.py），不查数据库：轮询 DB 最快也要 200ms 一次，
     打字机效果会一顿一顿，而且并发任务多了会压到 SQLite 写锁。

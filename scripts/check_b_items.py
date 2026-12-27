@@ -302,7 +302,7 @@ def main():
         tab.call('Page.enable')
         tab.call('Runtime.enable')
         # 三栏布局在 753px 宽下会被挤成堆叠，右侧面板掉到下方，截图拍不到。
-        # 固定到 1440×900，跟评委在笔记本上看的样子一致。
+        # 固定到 1440×900，便于在常见笔记本屏幕上复现。
         tab.call('Emulation.setDeviceMetricsOverride',
                  {'width': 1440, 'height': 900, 'deviceScaleFactor': 1, 'mobile': False})
         tab.call('Page.reload')

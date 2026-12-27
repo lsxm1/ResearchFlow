@@ -1,4 +1,4 @@
-"""Web entry points for the remaining contest modules."""
+"""Web entry points for the remaining workspace modules."""
 import json
 import re
 from concurrent.futures import TimeoutError
@@ -318,7 +318,7 @@ def graph_diagram(body: DiagramRequest):
     """把当前引用拓扑导出成能直接编译的图脚本。
 
     和 `/api/graph` 的区别：那个给前端画 SVG，这个给用户贴进论文。
-    官方 d 组点名要 TikZ / Graphviz / Mermaid，所以三种都给。
+    同时提供 TikZ、Graphviz 与 Mermaid 三种图脚本格式。
     """
     for doc_id in body.document_ids:
         paper(doc_id)

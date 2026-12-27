@@ -452,7 +452,7 @@ export function Graph({ids,open}: {ids: string[]; open: OpenPaper}) {
         {data.method}</p>
       {data.ideas.map((item,i) => {
         const check = item.solved_by[0]?.checked_by;
-        // 标签口径（第四轮复审）：区分「回应了同一个问题」与「实现了指定方法」，只有后者才是「已解决」。
+        // 标签口径（复审记录）：区分「回应了同一个问题」与「实现了指定方法」，只有后者才是「已解决」。
         //  - 模型复核确认 → 已被解决（模型复核）
         //  - 词面命中但未复核（含离线/预算用尽的 words）→ 一律只显示「候选回应」，不当结论
         //  - 模型高置信度否决 → 无法判定，并在下方展示否决理由（如主题相近但机制不同）

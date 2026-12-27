@@ -1,15 +1,14 @@
 """把节点与边变成能直接编译的图：TikZ、Graphviz DOT、Mermaid。
 
-官方 d 组原文是「生成 TikZ / Graphviz / Mermaid / Matplotlib 拓扑图脚本」。
-此前只有 Mermaid（而且是一个写死的流程图）和 Matplotlib，TikZ 与 Graphviz 都是 0。
-这里补的不是"再输出一种字符串"，而是三件容易被忽略的事：
+支持导出 TikZ、Graphviz DOT、Mermaid 与 Matplotlib 四类拓扑图脚本。
+相比早期只提供固定的 Mermaid 流程图与 Matplotlib 输出，这里额外处理三件容易被忽略的事：
 
 1. **LaTeX 转义**。学术标题里 `&`、`_`、`%` 极常见（"Attention & Memory"、"beta_1"），
-   原样塞进 TikZ 会编译失败。而编译失败在评委那里不是"少一个功能"，是"这东西不能用"。
+   原样塞进 TikZ 会导致编译失败，产出的脚本无法直接使用，而不只是少一项功能。
 2. **节点标识符合法**。TikZ 的节点名不能含连字符、空格、中文，所以内部一律用 n1…nN，
    标题只作为节点文字——这也是唯一能保证 20 篇 arXiv id 都画得出来的做法。
 3. **不依赖外部绘图包**。不引 tikz-network / dot2texi，只用 TikZ 自带的
-   arrows.meta / positioning / fit。评委机器上未必装了那些包，装不上就白给。
+   arrows.meta / positioning / fit。使用者环境未必安装额外绘图包，缺包时仍可直接编译。
 
 布局是"核心居中 + 其余环绕"：weight 最大的放原点，其他按角度均分。
 它不讲美学，讲的是**有限时间内的确定性**——同一份数据每次画出来一样，不会因为
@@ -172,7 +171,7 @@ def from_citation_graph(graph, fmt='tikz'):
     """把 citation_graph() 的结果直接画出来。
 
     节点权重用 PageRank：这样"核心居中"是数据决定的，不是排版随手排的。
-    角色写进标签的括号里，评审一眼能看到哪个是基石、哪个是桥。
+    角色写进标签的括号里，可一眼看出哪个是基石、哪个是桥。
     """
     nodes = [{'id': node.get('id'), 'label': node.get('title') or node.get('filename'),
               'weight': node.get('pagerank') or 0,

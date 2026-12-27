@@ -1,6 +1,6 @@
 """真实 541 页教材（Understanding Deep Learning, v5.0.3）端到端验证。
 
-官方 3.2 用例指定的是真实长文档，而不是合成件。这个脚本把原件导入 data_test，
+3.2 场景指向真实长文档，而不是合成件。这个脚本把原件导入 data_test，
 完整走解析链路，记录：
   - 总页数 / 文本页 / OCR 页 / 扫描页 / 耗时 / 进程内存峰值
   - 标题树（章级标题抽样）
@@ -60,7 +60,7 @@ def main():
     tracemalloc.start()
     if row is None:
         # register_pdf 返回 (row, duplicate) 元组 —— 不是 row 本身。
-        # 第三轮复审：空数据目录首次运行时把元组当 id 绑定，报 sqlite3.ProgrammingError。
+        # 复审记录：空数据目录首次运行时把元组当 id 绑定，报 sqlite3.ProgrammingError。
         registered, _duplicate = documents.register_pdf(out, FILENAME, checksum,
                                                          title='Understanding Deep Learning')
         doc_id = registered['id']

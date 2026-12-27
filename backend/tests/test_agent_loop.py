@@ -142,7 +142,7 @@ class RecoveryTest(unittest.TestCase):
 
 
 class CrossPaperBorrowingTest(unittest.TestCase):
-    """跨文献借用数字/设备口径，必须拒绝（外部评审点名的两处漏洞）。
+    """跨文献借用数字/设备口径，必须拒绝（两处已复现的漏洞）。
 
     旧实现的做法是：在**整个证据池**里找"哪条碰巧含有这些数字/这个口径"，
     找到就把 refs 默默改过去并放行。结果是引用指向了另一篇论文——
@@ -211,7 +211,7 @@ class CrossPaperBorrowingTest(unittest.TestCase):
 class CriticBindingTest(unittest.TestCase):
     """裁判必须校验"答案—证据"的绑定，而不只是"数字出现过"。
 
-    三个反例都由外部评审实测发现，都是此前放行、实际会误导用户的：
+    以下三个反例来自实测，均曾被放行，且会实际误导用户：
     1. 16 TPU chips 说成 16 GPUs（数字对、设备错）
     2. 不含数字的编造断言（如"在自研集群上训练"）
     3. 标错 refs，靠别的证据里恰好有该数字通过，且引用未被更新
@@ -267,7 +267,7 @@ class CriticBindingTest(unittest.TestCase):
 class AttributionTest(unittest.TestCase):
     """数字在原文里 ≠ 数字在原文里说的是你说的那个对象。
 
-    外部评审直接调用 critic 构造的三组反例，旧实现全部放行。判据只在原文
+    直接调用 critic 构造的三组反例曾被旧实现全部放行。判据只在原文
     明确把数值绑到别的指标/变体时拒绝；原文没写变体/指标时不拦。
     """
 
@@ -333,7 +333,7 @@ class AttributionTest(unittest.TestCase):
                                 'We use a large batch size of 256 sequences for training BERT-base.')
         self.assertTrue(verdict['ok'], verdict['why'])
 
-    # ---- 第四轮复审：中文指标绑定与"最近指标"（P0） ----
+    # ---- 复审记录：中文指标绑定与"最近指标"（P0） ----
     BERT_PARAMS = ('We primarily report results on two model sizes: BERTBASE (L=12, H=768, A=12, '
                    'Total Parameters=110M) and BERTLARGE (L=24, H=1024, A=16, Total Parameters=340M). '
                    'BERT was trained for 1,000,000 steps.')
@@ -372,7 +372,7 @@ class AttributionTest(unittest.TestCase):
         self.assertIn('1000000', numbers_in('trained for 1,000,000 steps.'))
 
     def test_section_number_without_di_is_not_fact_number(self):
-        """第五轮复审 P1："第 7 页 5.2 节"里的 5.2 是节号，不是实验数值。
+        """复审记录 P1："第 7 页 5.2 节"里的 5.2 是节号，不是实验数值。
 
         Transformer v7 第 7 页确有 5.2 Hardware and Schedule，旧实现只认"第 5.2 节"，
         于是 "（5.2 节）" 被当成需要证明的数字，三份正确草稿都被打回。
@@ -382,7 +382,7 @@ class AttributionTest(unittest.TestCase):
         for phrase in ('第 7 页 5.2 节', '第 7 页（5.2 节）', '第 7 页，第 5.2 节'):
             self.assertEqual(numbers_in(phrase + '，训练了 3.5 天。'), {'3.5'}, phrase)
         self.assertIn('5.2', numbers_in('实际用时 5.2 小时。'))
-        # Unicode 科学计数法不能整段删掉：10⁻⁴ 与原文 10⁻⁹ 不是同一个值（第六轮复审）
+        # Unicode 科学计数法不能整段删掉：10⁻⁴ 与原文 10⁻⁹ 不是同一个值（复审记录）
         self.assertEqual(numbers_in('ϵ = 10⁻⁹'), numbers_in('ϵ = 10−9'))
         self.assertNotEqual(numbers_in('ϵ = 10⁻⁴'), numbers_in('ϵ = 10⁻⁹'))
         self.assertEqual(numbers_in('ϵ = 10⁻⁹'), {'1e-09'})
@@ -434,7 +434,7 @@ class CompareToolTest(unittest.TestCase):
             self.assertNotIn('不支持的对比字段', result.get('degraded') or '', f'{field} 应被映射到已有字段')
 
     def test_evidence_quotes_stay_on_their_own_page(self):
-        """第五轮复审 P0：不同页的证据不能被拼进同一条引文。
+        """复审记录 P0：不同页的证据不能被拼进同一条引文。
 
         旧实现按文档把同一篇所有格子的文字并进每条 evidence.text，
         于是标着"第 3 页"的引文里出现了第 13 页的 TPU 数量——点"看原文"跳过去对不上，
@@ -798,7 +798,7 @@ class CriticRefsWriteBackTest(unittest.TestCase):
 
 
 class CoverageNudgeTest(unittest.TestCase):
-    """第七轮复审 P0：检索没找到，却把"某篇未报告 X"写成已核验结论。
+    """复审记录 P0：检索没找到，却把"某篇未报告 X"写成已核验结论。
 
     线上实测：问两篇论文的步数并列出训练设备，第一次检索没带 hardware，
     8 条结果里没有 BERT 硬件（其实在第 13 页 A.2），模型断言"BERT 未报告训练设备"，
@@ -1185,7 +1185,7 @@ class TrimTest(unittest.TestCase):
         self.assertIn('2048', out)
 
     def test_chinese_question_expands_to_english_anchors(self):
-        """第四轮复审 P0：中文题面一个英文锚词都没有，trim 把 "1,000,000 steps" 砍掉。
+        """复审记录 P0：中文题面一个英文锚词都没有，trim 把 "1,000,000 steps" 砍掉。
 
         中文 "训练步数" 要能按中英检索词映射展开成 steps/step，并且数字+变体+
         指标同句的句子要排在前面——否则证据按原顺序截断，答题句落在截断线之后。
@@ -1211,7 +1211,7 @@ class TrimTest(unittest.TestCase):
 
 
 class KeyFactsTest(unittest.TestCase):
-    """第四轮复审 P0：对比表里已核实的原文事实，不能经过通用截断后丢失。
+    """复审记录 P0：对比表里已核实的原文事实，不能经过通用截断后丢失。
 
     payload 新增 key_facts；即使 evidence 的 text 在短上限下被裁掉，
     key_facts 里仍带着原文句、页码与证据编号。同时要能对照表反查"未报告"。

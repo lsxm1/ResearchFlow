@@ -1,7 +1,7 @@
 """Future Work 创见：提炼、跨论文去重、以及"是否已被后续论文解决"的判定。
 
-官方模块五的原话是「自动提炼**去重**的 Future Work 创见」「结合时间线自动排除
-已被后续论文解决的旧 idea」。这句话里有两个动作，缺一个都不算做到：
+设计要求包括：自动提炼**去重**的 Future Work 创见，并结合时间线自动排除
+已被后续论文解决的旧 idea。这包含两个动作，缺一不可：
 
 1. **去重** —— 同一篇论文的 v1/v7 会各说一遍同一件事，库里 20 篇论文也常指向
    同一个方向。不去重，面板上就是一堆重复句；
@@ -26,7 +26,7 @@
 
 为什么默认走词面判据而不是让模型判：模型判"解决了"无法核对，一句漂亮的
 "已被 BERT 解决"就能骗过所有人。词面判据弱，但它的错法是可见的 —— 共用词
-和原句都摊在面板上，评委能自己推翻。宁可查出 3 条真、错 1 条，也不要 4 条
+和原句都摊在面板上，读者可以自行推翻。宁可查出 3 条真、错 1 条，也不要 4 条
 都查不出真假。
 
 **模型复核（默认随模型配置开启）**：词面判据看不见改写 —— Longformer 确实做了
@@ -260,7 +260,7 @@ def claims(idea_terms, doc_id, common=frozenset(), limit=2, idea_phrases=frozens
            idea_acronyms=frozenset()):
     """在这篇论文正文里找“我们把它做了”的句子。返回带共用词的证据。
 
-    两道收紧（外部评审在真实库上抓到的假阳性）：
+    两道收紧（在真实库上发现的假阳性）：
     1. 共用实词门槛从 2 提到 3，且必须共享一段短语。旧规则“2 个词 + 成短语
        即可”放过了一批通用短语：fine tuning、zero shot、position embedding、
        long sequences、average score —— 它们在任何结果句里都会出现；只加词数
@@ -462,7 +462,7 @@ def _recheck(head, doc_id, info, common):
     stored = _load_check(f'{doc_id}|{head["quote"][:120]}')
     if stored is not _MISS:
         # 已经判过就用当时那一句，不再问一遍模型 —— 同一问题两次刷新给出不同答案，
-        # 在答辩现场比"判不准"更致命。
+        # 在现场使用中比"判不准"更致命。
         result = None
         if stored['picked']:
             result = {'document_id': doc_id, 'title': info['title'],
@@ -550,7 +550,7 @@ def _verdict(group, citers, common=frozenset(), budget=None, defer_model=None):
     None 表示这次调用不花任何模型调用（测试与离线场景）。
     ``defer_model``：build 传一个 list 进来时，词面命中的 solved 候选先放进去、
     不花预算——由 build 在全部组判完后**优先**对这些"准备展示为 solved"的候选
-    做模型复核（第三轮复审：不先复核 solved 会让 38 条 unchecked 把预算吃光）。
+    做模型复核（复审记录：不先复核 solved 会让 38 条 unchecked 把预算吃光）。
     """
     group = sorted(group, key=lambda item: (item['timeline'] or {}).get('key') or 0)
     head = group[0]
@@ -767,7 +767,7 @@ def build(documents, citers, limit=40):
     # 面板按"最晚提出时间"倒序：新论文的方向比十年前的旧待办更值得看。
     groups.sort(key=lambda group: -max((item['timeline'] or {}).get('key') or 0 for item in group))
     # 去重/合并的真实口径：合并只算被 _cluster 并进同一组的条目（len(group)-1），
-    # 与"展示上限"无关。外部评审反例：三条完全不重复的方向、limit=2 时，
+    # 与"展示上限"无关。真实反例：三条完全不重复的方向、limit=2 时，
     # 旧实现用 raw - len(ideas) 算合并，把被上限截掉的 1 条也算成"重复合并"。
     clustered = len(groups)
     merged = sum(len(group) - 1 for group in groups)
@@ -800,7 +800,7 @@ def build(documents, citers, limit=40):
         })
 
     # 第二遍（预算优先）：复核"准备展示为 solved"的词面候选。
-    # 第三轮复审：BERT 单向性 → GPT-3 few-shot 这类假阳性被复核实验否定过，
+    # 复审记录：BERT 单向性 → GPT-3 few-shot 这类假阳性被复核实验否定过，
     # 线上却仍显示"已被解决"。预算先给这些准备当结论展示的条目，再给"什么都不像"的 unchecked 组。
     if deferred and recheck_enabled():
         for item in deferred:
@@ -913,7 +913,7 @@ def build(documents, citers, limit=40):
     rechecked = sum(1 for idea in ideas if idea['verdict'] in ('solved', 'partial')
                     and idea['solved_by'] and idea['solved_by'][0].get('checked_by') == 'model')
     mode = ('words+model' if recheck_enabled() else 'words')
-    # 第四轮复审：把「回应了同一个问题」与「实现了指定方法」分开说。
+    # 复审记录：把「回应了同一个问题」与「实现了指定方法」分开说。
     # 线上两条真实否决（BERT 单向性→GPT-3 few-shot、Longformer 滑动窗口→Fastformer 加性注意力）
     # 都是"后继论文碰了同一主题、但用的是另一种机制"——旧判据写"已被解决"把两件事
     # 混成了一件。现在：语义上的"是否解决"仍由判断给出（solved 需要真做出这条方向，

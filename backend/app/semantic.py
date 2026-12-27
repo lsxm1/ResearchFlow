@@ -1,7 +1,7 @@
 """可选语义向量后端：ONNX 版 bge-small-en-v1.5（384 维，CLS 池化 + 单位归一化）。
 
 为什么做成"可选"而不是硬依赖：
-- CI、离线评审机、Docker 镜像里不一定有模型文件；没有时 `vectors.py` 自动退回
+- CI、离线环境、Docker 镜像里不一定有模型文件；没有时 `vectors.py` 自动退回
   LSA（TF-IDF + 截断 SVD），功能不降级、可复现，只是语义召回弱一些。
 - 模型 34MB（qint8 量化）+ 分词器 0.7MB，放 `data/models/bge-small-en-v1.5/`，
   不进 git；`scripts/fetch_embedding.py` 一条命令从 hf-mirror 下载并校验 sha256。

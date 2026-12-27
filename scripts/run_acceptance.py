@@ -1,9 +1,9 @@
-"""官方测试用例一键回归：3.1 / 3.2 / 3.3 跑一遍，输出可核对的报告。
+"""场景用例一键回归：3.1 / 3.2 / 3.3 各跑一遍，输出可核对的报告。
 
 为什么单独写一个，而不是把已有的 probe_* 脚本串起来：
-那些脚本各自验一件事（OCR、长文档、双语），但评委问的是"官方给的用例你过了没有"。
-这里把**用例**作为第一等公民，每条给出"官方要什么 → 实测是什么 → 结论"，
-输出成一份 markdown，答辩时可以当场跑、当场看。
+那些脚本各自验一件事（OCR、长文档、双语），但需要统一回答"给定场景用例是否通过"。
+这里以**用例**为第一等公民，每条给出"用例要求 → 实测结果 → 结论"，
+输出一份 markdown 报告，可在本地随时重跑、复看。
 
 判据都是可核对的数字或状态，不写"运行正常"这种没法反驳的话。
 缺素材（比如 541 页教材没下载）就如实标 SKIP，不拿合成件冒充原件。
@@ -68,7 +68,7 @@ class Report:
 def find_doc(title_kw, *, version=None, ocr=None):
     """按标题关键词找文档；用 arxiv 编号绑死，避免 "BERT" 命中 ALBERT。
 
-    外部评审复现：find_doc('BERT') 返回的是 17 页的 ALBERT（按 page_count DESC），
+    已复现问题：find_doc('BERT') 返回的是 17 页的 ALBERT（按 page_count DESC），
     因为 LIKE '%BERT%' 同时匹配 ALBERT。用编号替代标题模糊匹配。
     """
     sql = "SELECT id,title,version,page_count,status,ocr_pages,scan_pages,arxiv_id FROM documents WHERE 1=1"
@@ -150,7 +150,7 @@ def case_scanned(report, client):
         missing, coverage = [], 0.0
     # 扫描件的参考文献天然会漏几条（页眉、竖排水印、连字符断行都会打断编号）。
     # 判据不设"零缺号"，而是"覆盖率够高，且缺哪几条说得出来"——
-    # 隐瞒缺号比缺号本身更糟，因为评委看到 40 条整整齐齐反而会去核对。
+    # 隐瞒缺号比缺号本身更糟，因为读者看到 40 条整整齐齐反而会去核对。
     report.add('3.2 参考文献编号连续',
                '编号覆盖率 >= 85%，且缺号如实列出',
                f"共 {len(numbers)} 条，范围 {numbers[0] if numbers else '-'}-{numbers[-1] if numbers else '-'}，"
@@ -199,7 +199,7 @@ def case_single_qa(report, client, with_model):
 def _answer_says_missing(answer: str) -> str:
     """答案里"某篇论文没有报告 X"的否定表述（含更宽的中文/英文说法）。
 
-    第四轮复审实测：线上失败回答写的是"BERT 原文未给出训练步数…未区分 base/big 的步数"，
+    复审记录实测：线上失败回答写的是"BERT 原文未给出训练步数…未区分 base/big 的步数"，
     旧断言只认"未报告/未提及/not report"，于是把这条放过去了。这里覆盖
     "未给出/没有给出/未说明/未区分/没有提供/未列出/未披露/不负…"等常见说法。
     """
@@ -240,7 +240,7 @@ _STEP_VALUES = (
 )
 
 # 三组归属（见 _steps_pair_conflict）：base→10 万、big→30 万、BERT（含 bert-base/bert-large）→100 万。
-# 第六轮复审反例："Transformer base 训练 1,000,000 步…BERT 训练 100,000 步"、"BERT 10 万步"。
+# 复审记录反例："Transformer base 训练 1,000,000 步…BERT 训练 100,000 步"、"BERT 10 万步"。
 # BERT 组错配判定：该分句里唯一一个步数是 10 万或 30 万。
 
 
@@ -261,7 +261,7 @@ def _step_numbers(segment: str) -> set:
 
 
 def _steps_pair_conflict(answer: str) -> str:
-    """答案是否把训练步数的归属写反（第五轮/第六轮复审反例）。
+    """答案是否把训练步数的归属写反（第五轮/复审记录反例）。
 
     三组归属分别核对（读标签后的同一分句，到下一个标签/句号/顿号为止）：
       - base 只能是 10 万；big 只能是 30 万；BERT（含 bert-base/bert-large）只能是 100 万。
@@ -312,7 +312,7 @@ def _steps_pair_conflict(answer: str) -> str:
 def case_comparison(report, client, with_model):
     """3.3 多篇对比：逐字段成表，缺项写"未找到"而不是编。
 
-    第四轮复审把判据从"表格有 1,000,000 且答案没写未报告"收紧为：
+    复审记录把判据从"表格有 1,000,000 且答案没写未报告"收紧为：
     1) 任务正常作答（completed 且有非空 claims）——agent_no_answer 时 claims 为空，
        旧实现把空串当"没有否定词"直接放行；
     2) 表格里 BERT 的训练步数 1,000,000 与 TPU 硬件都在；
@@ -344,7 +344,7 @@ def case_comparison(report, client, with_model):
                       if cell.get('document_id') == bert_id), None)
     cell_text = str(bert_cell or '').replace(',', '')
     table_ok = ('1000000' in cell_text)
-    # 表格硬件：BERT 格子里要有 TPU（第二轮起已验证）
+    # 表格硬件：BERT 格子里要有 TPU（已验证）
     hardware = next((row for row in rows if row.get('key') == 'hardware'), None)
     bert_hw = next((cell for cell in (hardware or {}).get('cells', [])
                     if cell.get('document_id') == bert_id), None)
@@ -407,7 +407,7 @@ def case_graph(report, client):
     foundations = [n for n in nodes if n.get('role') == 'foundation']
     bridges = [n for n in nodes if n.get('role') == 'bridge']
     reasons = [n.get('reason') for n in foundations]
-    # 第四轮复审：core = 基石 + 桥接两种角色，不能合称"基石 N 个"。分开数。
+    # 复审记录：core = 基石 + 桥接两种角色，不能合称"基石 N 个"。分开数。
     report.add('3.3 引用图谱与基石判定',
                '节点数 >= 3；基石节点给出多指标理由；基石与桥接分开计数（core = 基石 + 桥接）',
                f"节点 {len(nodes)}、边 {len(graph.get('edges') or [])}、基石 {len(foundations)} 个 + 桥接 {len(bridges)} 个"
@@ -441,7 +441,7 @@ def case_authoring(report, client):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='官方用例一键回归')
+    parser = argparse.ArgumentParser(description='场景用例一键回归')
     parser.add_argument('--with-model', action='store_true', help='跑需要大模型的问答类用例')
     parser.add_argument('--out', help='把报告写成 markdown 到这个路径')
     args = parser.parse_args()
@@ -449,7 +449,7 @@ def main():
     init_db()
     client = TestClient(app)
     report = Report()
-    print(f'官方用例回归（模型调用：{"开" if args.with_model else "关"}）\n')
+    print(f'场景用例回归（模型调用：{"开" if args.with_model else "关"}）\n')
 
     case_version(report, client)
     case_scanned(report, client)
@@ -463,7 +463,7 @@ def main():
     markdown = report.markdown()
     print('\n' + markdown)
     if args.out:
-        Path(args.out).write_text('# 官方测试用例回归报告\n\n' + markdown, encoding='utf-8')
+        Path(args.out).write_text('# 场景用例回归报告\n\n' + markdown, encoding='utf-8')
         print(f'报告已写入 {args.out}')
     return 0 if report.ok() else 1
 

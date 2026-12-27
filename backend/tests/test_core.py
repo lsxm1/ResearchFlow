@@ -674,7 +674,7 @@ class CoreTests(unittest.TestCase):
         解析阶段的编号是从第 1 页的 `arXiv:1706.03762v7` 水印读的。扫描件没有文本层，
         水印被 OCR 切成碎片、永远匹配不到，于是同一篇论文的扫描版和原生版在引用图上
         成了两个孤立节点——PageRank 被切走一半，"基石"就判不出来了。
-        官方 3.2 用例给的正是扫描版，这条必踩。
+        3.2 场景样本中的扫描版正会走到这条路径。
         """
         from app import documents
         from app.db import connect
@@ -931,7 +931,7 @@ if __name__ == '__main__':
 class ModelModeInferenceTest(unittest.TestCase):
     """配置漏一项不该让整套 Agent 能力消失。
 
-    评委/部署者按 README 填了 base_url、模型名和 key，却漏了 RF_MODEL_MODE，
+    部署者按 README 填了 base_url、模型名和 key，却漏了 RF_MODEL_MODE，
     旧实现会静默退回"无模型"模式——界面上一直写着"证据检索模式"，
     看起来像 Agent 功能没做出来，而不是配置少填了一行。
     """

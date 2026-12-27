@@ -122,7 +122,7 @@
 .timeline li span.step-effect { color: #356b4c; font-size: 10px; }
 .timeline li span.step-self { color: #9aa592; font-size: 9px; font-style: italic; }
 
-/* 答辩演示题 */
+/* 示例任务表单 */
 .demo-form { margin-top: 0; }
 .demo-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .demo-list button { text-align: left; border: 1px solid #e2e9da; border-radius: 6px; padding: 9px 11px; background: #fafcf7; display: flex; flex-direction: column; gap: 4px; }
@@ -184,7 +184,7 @@
 @media(max-width:1250px) { .diff-stats { grid-template-columns: repeat(3, minmax(0,1fr)); } .diff-body { grid-template-columns: 1fr; } .diff-sections { position: static; } }
 @media(max-width:760px) { .diff-stats { grid-template-columns: repeat(2, minmax(0,1fr)); } .diff-bar select { max-width: 150px; } }
 
-/* 核心文献筛选表：数字必须横向对齐，否则评委没法一眼比大小 */
+/* 核心文献筛选表：数字必须横向对齐，否则不易一眼比较大小 */
 .metric-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
 .metric-table th { text-align: left; font-weight: 600; color: #6b7266; padding: 4px 6px; border-bottom: 1px solid #dfe3da; white-space: nowrap; }
 .metric-table td { padding: 4px 6px; border-bottom: 1px solid #eef0ea; vertical-align: top; }

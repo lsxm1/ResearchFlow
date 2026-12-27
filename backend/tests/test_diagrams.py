@@ -52,7 +52,7 @@ class TikzEscapeTest(unittest.TestCase):
 
     def test_output_does_not_need_external_tikz_libraries(self):
         text = diagrams.render(NODES, EDGES, 'tikz')['text']
-        # 只用 TikZ 自带的库，评委机器上装不上第三方包也画得出来
+        # 只用 TikZ 自带的库，未安装第三方包的环境也能编译
         self.assertNotIn('tikz-network', text)
         self.assertNotIn('dot2texi', text)
 

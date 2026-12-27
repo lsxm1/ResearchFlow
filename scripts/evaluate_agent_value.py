@@ -4,8 +4,8 @@
 一直在靠叙述支撑——说"模型自己选下一步"，但没证明过这比固定流程强。
 
 对照组不是我捏的：`collect_evidence()` 是模型未配置时用户真实看到的降级路径
-（`mode=evidence_only`），评审打开没配 key 的演示看到的就是它。所以这不是
-"故意做一个很差的基线"，而是产品里真实存在的第二条路。
+（`mode=evidence_only`），未配置模型时用户看到的就是这条路径。因此该基线是产品里
+真实存在的第二条路，而非人为构造的弱对照。
 
 判据只用能从原文核对的题：型号看得见、数字查得到。宁可 12 道题，不凑到 55 道
 掺主观题——样本小可以说明，题目不干净则整个结论作废。
@@ -80,7 +80,7 @@ CASES = [
     {'id': 'T1', 'subject': 't5', 'paper': 'T5', 'arxiv': '1910.10683', 'version': 4,
      'q': 'How many parameters does the largest model have?',
      'must': ['11'], 'kind': 'billion'},
-    # 541 页真实教材（Understanding Deep Learning, Prince v5.0.3）—— 官方 3.2 长文档用例素材。
+    # 541 页真实教材（Understanding Deep Learning, Prince v5.0.3）—— 3.2 长文档场景素材。
     # 不设 subject：教材不是 arXiv 论文，主体名就是书名。答案里若只出现别的模型名也不该误杀。
     {'id': 'UDL1', 'paper': 'Understanding Deep Learning', 'doc_id': 'UnderstandingDeepLearning_02_09_26_C',
      'q': 'What is a shallow neural network in this book?',
@@ -162,7 +162,7 @@ def _affirmed(text, token):
 
 
 # 主体约束：题目问的是哪篇论文/哪个模型，答句里若出现别的论文名/模型名，不能算对。
-# 外部评审反例："GPT was trained for 1 million steps." 答 BERT 步数题被判正确——
+# 实测反例："GPT was trained for 1 million steps." 答 BERT 步数题曾被判正确——
 # 数字对了，对象错了。规则：答句里出现了 case['subject'] 以外的其它已知主体（且
 # 没同时出现 subject）→ 不对。主体词表只收本套题里的模型名，避免误伤普通词。
 SUBJECT_ALIASES = {
@@ -228,7 +228,7 @@ def hit(case, answer):
     kind = case['kind']
     scale = {'million': 1e6, 'billion': 1e9}.get(kind, 1)
     # 否定作用域：答案里 65 的每次出现若都被否定，就不算命中。
-    # 外部评审反例 "It is not 65 million." 曾因只查"存在 65"而被判命中。
+    # 实测反例 "It is not 65 million." 曾因只查"存在 65"而被判命中。
     if case['kind'] in ('million', 'billion', 'number', 'count'):
         target = expected * scale
         numbers = normalise_numbers(answer)
@@ -257,7 +257,7 @@ UDL_DOI = 'UnderstandingDeepLearning_02_09_26_C'
 def resolve_doc(con, case):
     """按 arXiv 编号 + 版本（或教材 DOI/id）定位文档；绑不定就返回 None，不拿别的论文/别的版本凑数。
 
-    外部评审反例：指定不存在的 Transformer v6 时，旧实现退回 v7——题面绑死了版本，
+    实测反例：指定不存在的 Transformer v6 时，旧实现退回 v7——题面绑死了版本，
     却悄悄换成另一个版本作答，等于把「版本」这层绑定形同虚设。要了版本就必须有。
     """
     rows = con.execute(

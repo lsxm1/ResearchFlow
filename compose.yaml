@@ -1,7 +1,7 @@
 services:
   researchflow:
     build: .
-    # 不能只绑 127.0.0.1：评委在远程服务器 / WSL 里部署时，从宿主机之外的
+    # 不能只绑 127.0.0.1：在远程服务器 / WSL 里部署时，从宿主机之外的
     # 浏览器访问不到。对外暴露时请同时设置 RF_DEMO_PASSWORD（见 README）。
     ports:
       - "${RF_PORT:-8000}:8000"

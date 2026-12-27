@@ -1,8 +1,7 @@
 """决策提示词的版本化与审计。
 
-为什么要单独成文件（对应官方评分表与答辩要求）：
-1. 官方 a 组「大模型 Prompt 与 Guardrails 策略」(5%) 考察"Prompt 设计是否精巧稳定"；
-   决赛答辩 (30%) 明确要求提交「Prompt 审计记录」。
+为什么需要独立的版本化与审计：
+1. 规则需要说明"哪些设计决策稳定、为何调整"，并保留可查的审计记录。
 2. 此前这些规则写死在 loop.py 的 system_prompt 里，改一条不留痕迹：
    既说不清它为什么存在，也拿不出"改完之后哪项指标怎么变"。
 3. 现在每条规则都有编号、加入阶段、存在原因。原因全部来自一次实测失败
@@ -125,7 +124,7 @@ RULES: list[dict[str, Any]] = [
              '    Without fetch_id you only get an abstract. You cannot answer from an abstract. '
              'If you found a candidate whose title matches the paper you need, you MUST make the\n'
              '    step-2 call with its id before concluding anything.\n'},
-    {'id': 'R5g', 'field': '纠错前提的答法', 'added': 'v8 第七轮复审',
+    {'id': 'R5g', 'field': '纠错前提的答法', 'added': 'v8 复审记录',
      'why': '纠错题里模型常在括号中复述被否定的错误值（"10⁻⁹（不是 10⁻⁴）"），裁判按原文核验数字时会被打回。'
             '要求只陈述原文支持的正确值与出处，不复述错误值。',
      'text': '5g. CORRECTION QUESTIONS: if the question assumes a value that the paper contradicts, say plainly that '
@@ -154,7 +153,7 @@ VERSIONS: list[dict[str, Any]] = [
              '该规则只在 lookup_metadata 注册时出现，缺工具时不渲染。',
      'rules': [rule['id'] for rule in RULES]},
     {'version': 8, 'date': '2026-12-25',
-     'note': '新增 R5g：纠错题只陈述原文支持的正确值，不复述被否定的错误值（第七轮复审：'
+     'note': '新增 R5g：纠错题只陈述原文支持的正确值，不复述被否定的错误值（复审记录：'
              'ε=10⁻⁹ 的答案因括号里复述 10⁻⁴ 被裁判打回）。',
      'rules': [rule['id'] for rule in RULES]},
 ]
@@ -174,7 +173,7 @@ def system_prompt(tool_lines: Iterable[str], available: Iterable[str] = (), role
 
 
 def catalog() -> dict:
-    """给前端/答辩展示用的规则清单：每条规则的存在原因，比"我们做了提示词工程"有说服力。"""
+    """给前端展示用的规则清单：每条规则都附带存在原因，便于直接核验。"""
     return {
         'version': VERSIONS[-1]['version'],
         'head': HEAD,

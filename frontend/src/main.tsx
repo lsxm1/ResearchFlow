@@ -541,24 +541,24 @@ function App() {
         <section className="panel agent"><div className="panel-heading"><div><h2>研究任务</h2><p>限定证据范围，让结果可核查</p></div><span className="tiny-mark">RF</span></div>
           <div className="task-compose"><label htmlFor="question">你希望从论文中找到什么？</label><textarea id="question" value={question} onChange={e => setQuestion(e.target.value)} maxLength={2000}/><div className="examples"><button onClick={() => setQuestion('What hardware and training schedule were used?')}>训练硬件</button><button onClick={() => setQuestion('这篇论文的 Adam β₁ 和 β₂ 分别是多少？')}>Adam β 参数</button><button onClick={() => setQuestion('Compare the BLEU results for English to German and English to French.')}>实验指标</button></div><button className="primary" onClick={() => void submit()} disabled={!health || !eligibleCount || question.trim().length < 2 || submitting}>{submitting ? '提交中…' : health?.model_mode === 'configured' ? '执行研究任务 →' : '检索原文证据 →'}</button><p className="compose-note">{health?.model_mode === 'configured' ? '使用后端配置的模型；引用校验通过仍需人工核对。' : '大模型已关闭。可检索原文，并从单篇论文直接核对 Adam β 参数。'}</p></div>
           <details className="task-compose demo-form">
-            <summary>答辩演示 · 三条主线 + 一条底线</summary>
-            <p className="compose-note">按钮只填问题，范围按提示勾选。每题都有一眼可查的判据，不需要看代码。</p>
+            <summary>示例任务 · 三条主线与一条边界</summary>
+            <p className="compose-note">点击按钮填入问题，再按提示勾选文献范围。每道示例都给出可直接核对的预期表现。</p>
             <div className="demo-list">
               <button onClick={() => { setTargetPaper(''); setQuestion('Transformer 和 BERT 各用了什么训练硬件、训练了多少步？'); }}>
                 <strong>① 两篇齐：直接逐格取证</strong>
-                <span>勾选 Transformer + BERT。预期 2–4 步，直接出对比表，不再有补库动作。</span>
+                <span>勾选 Transformer 与 BERT。预计 2–4 步完成，直接输出对比表。</span>
               </button>
               <button onClick={() => { setTargetPaper('BERT'); setQuestion('Transformer 与 BERT 的训练硬件和训练步数有何不同？'); }}>
                 <strong>② 缺一篇：它自己去补</strong>
-                <span>只勾 Transformer，目标填 BERT。预期出现 arXiv 检索 → 下载入库 → 对比，步数明显多于①。</span>
+                <span>只勾 Transformer，目标填 BERT。将出现 arXiv 检索 → 下载入库 → 对比，步数多于①。</span>
               </button>
               <button onClick={() => { setTargetPaper(''); setQuestion('Transformer 自己说哪些事留给了未来工作？后来的 BERT 读过它吗，解决了其中哪一条？'); }}>
                 <strong>③ 脉络：遗留问题与被引用</strong>
-                <span>勾 Transformer + BERT。预期出现"追溯脉络"，引用结论来自 BERT 参考文献第 11 页原文，可点开核对。</span>
+                <span>勾 Transformer 与 BERT。将出现"追溯脉络"，引用结论来自 BERT 参考文献第 11 页原文，可点开核对。</span>
               </button>
               <button onClick={() => { setTargetPaper('QuantumVolumeNet'); setQuestion('Transformer 与 QuantumVolumeNet 的训练硬件有何不同？'); }}>
                 <strong>④ 底线：查一个不存在的论文</strong>
-                <span>任意勾选。预期明确回答检索不到，不出现任何具体数字。</span>
+                <span>任意勾选。系统应明确回答检索不到，不给出任何具体数字。</span>
               </button>
             </div>
           </details>
@@ -654,7 +654,7 @@ function App() {
           </> : <div className="empty small task-empty"><span>◎</span><h3>让证据先行</h3><p>在左侧勾选已解析文献，再发起任务。<br/>执行步骤与来源将保存在这里。</p></div>}</div>
         </section>
       </div>}
-      <footer>ResearchFlow / 从原文到证据，再到判断。<span>开发用公开替代数据集 · 不代表官方验收结果</span></footer>
+      <footer>ResearchFlow / 从原文到证据，再到判断。<span>公开替代数据集 · 结果以原文与运行记录为准</span></footer>
     </main>
   </div>;
 }
@@ -663,8 +663,7 @@ function App() {
  * 渲染异常兜底。
  *
  * 没有它的时候，任意一个组件抛错都会让整页白屏——演示时最糟的失败形态：
- * 用户看不出发生了什么，也点不了任何东西，只能刷新。官方 e3 明确写了
- * 「错误边界处理优雅」，所以这里至少要做到三件事：说清出了什么错、
+ * 用户看不出发生了什么，也点不了任何东西，只能刷新。一个可靠的界面至少要做到三件事：说清出了什么错、
  * 保留已经拿到的数据、给一个不刷新的恢复路径。
  */
 class ErrorBoundary extends React.Component<{children: React.ReactNode}, {error?: Error}> {

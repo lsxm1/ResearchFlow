@@ -384,13 +384,13 @@ class RecheckTest(unittest.TestCase):
                         'rate by twelve percent over the recurrent baseline.', section='3', seq=1)
         fw.reset_cache()
         self._patch(lambda candidates: (candidates[0], 'x'))
-        # 第三轮：词面命中的 solved 候选要过一道模型二判（防假阳性）。这里把二判桩成"通过"，
+        # 复审后：词面命中的 solved 候选要过一道模型二判（防假阳性）。这里把二判桩成"通过"，
         # 验证：二判只花了 1 次调用（不是 _ask_model 的候选选择），且 checked_by 变 model。
         with mock.patch.object(fw, '_check_pair_model', return_value=(True, 'same work')):
             report = fw.build([{'id': A, 'title': 'A', 'arxiv_id': '1901.00001'},
                                {'id': B, 'title': 'B', 'arxiv_id': '2005.00002'}],
                               {A: citer(B, 'B', '2005.00002')})
-        # 第三轮起：词面 solved 候选先走 _check_pair_model 二判；若测试桩里又把 _ask_model 记录到
+        # 复审后：词面 solved 候选先走 _check_pair_model 二判；若测试桩里又把 _ask_model 记录到
         # _asks，说明有另一条路径也被走到（例如 _recheck 的回退）。这里只保证：
         self.assertEqual(report['ideas'][0]['verdict'], 'solved')
         self.assertEqual(report['ideas'][0]['solved_by'][0]['checked_by'], 'model')
@@ -422,7 +422,7 @@ class ScopeTest(unittest.TestCase):
     """一句未来工作常列好几个落点。证据只落到一个，不能说这条方向做完了。
 
     真实触发点：Transformer 第 7 节那句同时提"扩展到图像/音频/视频"和"研究局部受限
-    注意力"。Longformer 只做了后者，早期实现把它整条判成"已被解决"—— 这是本轮
+    注意力"。Longformer 只做了后者，早期实现把它整条判成"已被解决"—— 这是本次测试
     在真模型上抓到的误判，也是这一组用例的来源。
     """
 

@@ -257,8 +257,7 @@ def retrieve_hybrid(question: str, document_ids: list[str], limit: int = 6, **kw
     余弦在 [0, 1]，直接相加等于让词面匹配一家独大，稠密通道等于没接。
     RRF 只看名次，与量纲无关，这是它适合混合检索的原因。
 
-    官方评分标准原话是「混合检索（Dense/Sparse）策略是否合理」，
-    这里的取舍就是那个"合理"的答案：可复现、无外部依赖、两路都真的在贡献名次。
+    混合检索（Dense/Sparse）的取舍目标是：可复现、无外部依赖、两路都真正参与名次融合。
     """
     from . import vectors  # 延迟导入：vectors 顶层要用本模块的 terms / STOP
 

@@ -73,8 +73,8 @@ def update(task_id, *, status=None, event=None, result=None):
 def _streamed(client, cfg, headers, request, on_delta):
     """SSE 流式读取，每收到一段增量就回调。
 
-    决策输出是 JSON，逐 token 显示出来正好就是"Agent 的思考过程"——
-    这是官方 e 组要的「思考过程可视化」，而不是等它想完再一次性贴上去。
+    决策输出是 JSON，逐 token 推送可在生成过程中呈现模型的选择思路，
+    而不是等全部生成完再一次性显示。
     """
     request = {**request, 'stream': True}
     parts, finish = [], None
@@ -281,7 +281,7 @@ def execute(task_id: str):
             loop_trace = {
                 'status': run.status,
                 'origin': run.origin,   # agent=模型自主完成，fallback=证据兜底合成
-                # 路由身份：谁在判断这件事。答辩时"为什么这样拆任务"的答案从这里开始。
+                # 路由身份：记录本任务由哪个角色判断，便于复核任务拆分依据。
                 'role': getattr(run, 'role', None),
                 'limitation': run.limitation,
                 'queries': run.queries,
@@ -290,8 +290,8 @@ def execute(task_id: str):
                            'reason': s.reason, 'elapsed_ms': s.elapsed_ms,
                            'degraded': s.degraded,
                            # trigger/effect 由代码从上一步返回推导，不是模型自述。
-                           # 答辩时"这一步为什么走"要有可核对的答案，而不是一句
-                           # 模型自己写的"因为需要检索"。
+                           # 每一步的触发原因由前后步骤推导，便于核对，而不依赖
+                           # 模型自述的"因为需要检索"。
                            'trigger': s.trigger, 'effect': s.effect} for s in run.steps],
             }
             evidence = run.evidence or evidence
@@ -303,7 +303,7 @@ def execute(task_id: str):
                 #
                 # 一条答案只挂一条 claim，多个引用收进 `sources`。
                 # 旧写法按 ref 逐条挂整段 run.answer：BERT 那道题两条引文，
-                # 前端就显示两遍一模一样的答案（外部评审点名的重复展示）。
+                # 前端会显示两遍一模一样的答案（修复前的重复展示问题）。
                 refs = [str(r).strip().upper() for r in (run.refs or [])]
                 by_ref = {f'P{i}': e for i, e in enumerate(run.evidence, 1)}
                 sources, seen_refs = [], set()
@@ -355,7 +355,7 @@ def execute(task_id: str):
             result['comparison'] = run.comparison
         if run is not None and run.lineage:
             # 开放问题原句 + 引用关系（参考文献原文）一起交付。
-            # 只把它写进自然语言答案，前端就画不出脉络，评委也点不到引用页。
+            # 只把它写进自然语言答案，前端就画不出脉络，也无法点击跳转到引用页。
             result['lineage'] = run.lineage
         if run is not None and run.guardrails:
             # 护栏记录要跟着结果走：用户在答案旁边就能看到"这段证据里出现过注入尝试"、
